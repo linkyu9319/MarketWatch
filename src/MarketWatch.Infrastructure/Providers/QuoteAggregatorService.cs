@@ -245,17 +245,15 @@ public sealed class QuoteAggregatorService : IQuoteAggregator
             _ => ProviderCapabilities.None
         };
 
-        // Route US intraday to Eastmoney first; HK/CN respect primary then fallback
-        var ordered = instrument.Id.Market == Market.US
-            ? _providers.Where(p => p.Capabilities.HasFlag(cap))
-                        .OrderByDescending(p => p.Name.Equals("Eastmoney", StringComparison.OrdinalIgnoreCase))
-                        .ToList()
-            : GetOrderedProviders().Where(p => p.Capabilities.HasFlag(cap)).ToList();
+        // Respect primary -> fallback order across all providers supporting intraday for this market (including US)
+        var ordered = GetOrderedProviders().Where(p => p.Capabilities.HasFlag(cap)).ToList();
 
         IntradaySeries? fallbackEmpty = null;
+        var triedSources = new List<string>();
 
         foreach (var provider in ordered)
         {
+            triedSources.Add(provider.Name);
             try
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -265,7 +263,10 @@ public sealed class QuoteAggregatorService : IQuoteAggregator
                 {
                     return series;
                 }
-                fallbackEmpty ??= series;
+                if (fallbackEmpty is null || (series.IsSupported && !fallbackEmpty.IsSupported))
+                {
+                    fallbackEmpty = series;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -275,6 +276,21 @@ public sealed class QuoteAggregatorService : IQuoteAggregator
             {
                 _logger.Warn("Intraday", $"Provider {provider.Name} intraday failed for {instrument.Id}: {ex.Message}");
             }
+        }
+
+        if (fallbackEmpty is not null && triedSources.Count > 1 && !fallbackEmpty.IsSupported)
+        {
+            var triedLabel = string.Join(" / ", triedSources.Select(s => s switch
+            {
+                "Eastmoney" => "东方财富",
+                "Tencent" => "腾讯财经",
+                _ => s
+            }));
+            return fallbackEmpty with
+            {
+                Source = string.Join(" + ", triedSources),
+                StatusMessage = $"{triedLabel} 均未返回该标的分时数据"
+            };
         }
 
         return fallbackEmpty ?? new IntradaySeries

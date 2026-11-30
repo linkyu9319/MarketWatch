@@ -79,6 +79,8 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
                 "SPX" or "INX" => "100.SPX",
                 "DJI" or "DJIA" => "100.DJIA",
                 "IXIC" => "100.NDX",
+                "HXC" => "251.HXC",
+                "SOX" => "251.SOX",
                 _ => $"100.{code}"
             };
         }
@@ -369,6 +371,22 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
                     Source = "Eastmoney"
                 };
             }
+            case "251": // Nasdaq Global Indexes (e.g., HXC 纳斯达克中国金龙指数, SOX 费城半导体指数)
+                return new SearchResultItem
+                {
+                    Instrument = new Instrument
+                    {
+                        Id = new InstrumentId(Market.US, AssetType.Index, code),
+                        Name = name,
+                        DisplayCode = code,
+                        Currency = "USD",
+                        TencentCodeHint = "us." + code,
+                        EastmoneySecIdHint = quoteId
+                    },
+                    MarketLabel = "美股指数",
+                    SecurityTypeLabel = "指数",
+                    Source = "Eastmoney"
+                };
             case "105": // US NASDAQ
             case "106": // US NYSE
             case "107": // US AMEX

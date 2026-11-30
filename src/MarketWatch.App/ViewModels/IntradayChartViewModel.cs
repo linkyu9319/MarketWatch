@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MarketWatch.App.Services;
 using MarketWatch.Core.Models;
+using MarketWatch.Core.Services;
 
 namespace MarketWatch.App.ViewModels;
 
@@ -74,12 +75,9 @@ public sealed partial class IntradayChartViewModel : ObservableObject
                 return;
 
             CurrentSeries = series;
-            var sourceLabel = series.Source switch
-            {
-                "Tencent" => "腾讯财经",
-                "Eastmoney" => "东方财富",
-                _ => series.Source
-            };
+            var sourceLabel = series.Source
+                .Replace("Tencent", "腾讯财经")
+                .Replace("Eastmoney", "东方财富");
 
             if (!series.IsSupported)
             {
@@ -97,11 +95,11 @@ public sealed partial class IntradayChartViewModel : ObservableObject
             else
             {
                 HasChartData = true;
-                var firstPt = series.Points[0];
-                var lastPt = series.Points[^1];
+                var firstPt = ChinaTimeHelper.ToChinaTime(series.Points[0].Timestamp);
+                var lastPt = ChinaTimeHelper.ToChinaTime(series.Points[^1].Timestamp);
                 var minP = series.Points.Min(p => p.Price);
                 var maxP = series.Points.Max(p => p.Price);
-                Subtitle = $"{series.TradingDate:yyyy-MM-dd} · {firstPt.Timestamp:HH:mm}~{lastPt.Timestamp:HH:mm} ({series.Points.Count}点) · 昨收 {series.PreviousClose?.ToString("N2") ?? "--"} · 高 {maxP:N2} / 低 {minP:N2} · 来源：{sourceLabel}";
+                Subtitle = $"{series.TradingDate:yyyy-MM-dd} · {firstPt:HH:mm}~{lastPt:HH:mm} ({series.Points.Count}点) · 昨收 {series.PreviousClose?.ToString("N2") ?? "--"} · 高 {maxP:N2} / 低 {minP:N2} · 来源：{sourceLabel}";
                 EmptyOrNoticeText = "";
             }
 

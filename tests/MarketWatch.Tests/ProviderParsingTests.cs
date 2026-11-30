@@ -256,4 +256,119 @@ public sealed class ProviderParsingTests
         public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken cancellationToken = default) =>
             Task.FromResult(new IntradaySeries { InstrumentId = instrument.Id, Source = Name, IsSupported = false });
     }
+
+    [Fact]
+    public void TencentUsMinuteParser_MatchesTargetSymbolPrevCloseAndConvertsEasternTimeToChinaTime()
+    {
+        var hxcId = new InstrumentId(Market.US, AssetType.Index, "HXC");
+        // Mirrors real Tencent /UsMinute/query payload where v_usDJI appears before us.HXC inside qt
+        var usMinuteJson = """
+        {
+          "code": 0,
+          "msg": "",
+          "data": {
+            "us.HXC": {
+              "data": {
+                "date": "20261127",
+                "data": ["0930 5372.27 0", "0931 5380.10 0", "1300 5401.53 0"]
+              },
+              "qt": {
+                "v_usDJI": ["200", "道琼斯", ".DJI", "50774.94", "50182.95"],
+                "v_usSeason": ["1", "2", "3", "4"],
+                "market": ["US_close"],
+                "us.HXC": ["200", "纳斯达克中国金龙指数", ".HXC", "5401.53", "5243.02"],
+                "zhishu": ["0", "0", "0", "1", "9"]
+              }
+            }
+          }
+        }
+        """;
+
+        var series = TencentQuoteProvider.ParseIntradayPayload(hxcId, "us.HXC", usMinuteJson);
+        Assert.True(series.IsSupported);
+        Assert.Equal("Tencent", series.Source);
+        Assert.Equal(5243.02m, series.PreviousClose); // Must NOT pick v_usDJI's 50182.95
+        Assert.Equal(3, series.Points.Count);
+        // 2026-11-27 09:30 EST (UTC-5) == 2026-11-27 22:30 CST (UTC+8)
+        Assert.Equal(new DateTimeOffset(2026, 11, 27, 22, 30, 0, TimeSpan.FromHours(8)), series.Points[0].Timestamp);
+        // 2026-11-27 13:00 EST (UTC-5) == 2026-11-28 02:00 CST (UTC+8)
+        Assert.Equal(new DateTimeOffset(2026, 11, 28, 2, 0, 0, TimeSpan.FromHours(8)), series.Points[2].Timestamp);
+    }
+
+    [Fact]
+    public void EastmoneyMapping_ResolvesHxcAndSoxToNdi251_AndParsesMktNum251Search()
+    {
+        var hxcNoHint = new Instrument { Id = new InstrumentId(Market.US, AssetType.Index, "HXC"), Name = "纳斯达克中国金龙指数", DisplayCode = "HXC" };
+        var soxNoHint = new Instrument { Id = new InstrumentId(Market.US, AssetType.Index, "SOX"), Name = "费城半导体指数", DisplayCode = "SOX" };
+
+        Assert.Equal("251.HXC", EastmoneyQuoteProvider.ResolveEastmoneySecId(hxcNoHint));
+        Assert.Equal("251.SOX", EastmoneyQuoteProvider.ResolveEastmoneySecId(soxNoHint));
+
+        var searchJson = """
+        {
+          "QuotationCodeTable": {
+            "Data": [
+              { "Code": "HXC", "Name": "纳斯达克中国金龙指数", "MktNum": "251", "QuoteID": "251.HXC", "Classify": "NDI", "SecurityTypeName": "指数" }
+            ]
+          }
+        }
+        """;
+        var parsed = EastmoneyQuoteProvider.ParseSearchPayload(searchJson);
+        var item = Assert.Single(parsed);
+        Assert.Equal(new InstrumentId(Market.US, AssetType.Index, "HXC"), item.Instrument.Id);
+        Assert.Equal("251.HXC", item.Instrument.EastmoneySecIdHint);
+        Assert.Equal("us.HXC", item.Instrument.TencentCodeHint);
+    }
+
+    [Fact]
+    public async Task Aggregator_UsIntraday_FallsBackToTencentWhenEastmoneyHasNoData()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 11, 30, 8, 50, 0, TimeSpan.FromHours(8)));
+        var hxc = new Instrument { Id = new InstrumentId(Market.US, AssetType.Index, "HXC"), Name = "纳斯达克中国金龙指数", DisplayCode = "HXC" };
+
+        var eastmoneyEmpty = new StubIntradayProvider("Eastmoney", new IntradaySeries
+        {
+            InstrumentId = hxc.Id,
+            Source = "Eastmoney",
+            IsSupported = false,
+            StatusMessage = "东方财富未返回该标的分时数据"
+        });
+        var tencentValid = new StubIntradayProvider("Tencent", new IntradaySeries
+        {
+            InstrumentId = hxc.Id,
+            TradingDate = new DateOnly(2026, 11, 27),
+            PreviousClose = 5243.02m,
+            Points =
+            [
+                new IntradayPoint(new DateTimeOffset(2026, 11, 27, 22, 30, 0, TimeSpan.FromHours(8)), 5372.27m),
+                new IntradayPoint(new DateTimeOffset(2026, 11, 28, 2, 0, 0, TimeSpan.FromHours(8)), 5401.53m)
+            ],
+            Source = "Tencent",
+            IsSupported = true
+        });
+
+        var agg = new QuoteAggregatorService([eastmoneyEmpty, tencentValid], clock, new NullLogger())
+        {
+            PrimaryProviderName = "Eastmoney"
+        };
+
+        var result = await agg.GetIntradayAsync(hxc);
+        Assert.True(result.IsSupported);
+        Assert.Equal("Tencent", result.Source);
+        Assert.Equal(2, result.Points.Count);
+        Assert.Equal(5243.02m, result.PreviousClose);
+    }
+
+    private sealed class StubIntradayProvider(string name, IntradaySeries series) : IQuoteProvider
+    {
+        public string Name => name;
+        public ProviderCapabilities Capabilities =>
+            ProviderCapabilities.IntradayHk | ProviderCapabilities.IntradayCn | ProviderCapabilities.IntradayUs;
+        public Task<IReadOnlyDictionary<InstrumentId, Quote>> GetQuotesAsync(IReadOnlyList<Instrument> instruments, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<InstrumentId, Quote>>(new Dictionary<InstrumentId, Quote>());
+        public Task<IReadOnlyList<SearchResultItem>> SearchAsync(string query, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<SearchResultItem>>(Array.Empty<SearchResultItem>());
+        public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken cancellationToken = default) =>
+            Task.FromResult(series);
+    }
 }

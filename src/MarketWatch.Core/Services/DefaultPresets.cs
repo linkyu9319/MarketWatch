@@ -83,6 +83,8 @@ public static class DefaultPresets
         new() { Id = NdxId, Name = "纳斯达克100", DisplayCode = "NDX", Currency = "USD", TencentCodeHint = "us.NDX", EastmoneySecIdHint = "100.NDX100" },
         new() { Id = new(Market.US, AssetType.Index, "SPX"), Name = "标普500", DisplayCode = "SPX", Currency = "USD", TencentCodeHint = "us.INX", EastmoneySecIdHint = "100.SPX" },
         new() { Id = new(Market.US, AssetType.Index, "DJI"), Name = "道琼斯", DisplayCode = "DJI", Currency = "USD", TencentCodeHint = "us.DJI", EastmoneySecIdHint = "100.DJIA" },
+        new() { Id = new(Market.US, AssetType.Index, "HXC"), Name = "纳斯达克中国金龙指数", DisplayCode = "HXC", Currency = "USD", TencentCodeHint = "us.HXC", EastmoneySecIdHint = "251.HXC" },
+        new() { Id = new(Market.US, AssetType.Index, "SOX"), Name = "费城半导体指数", DisplayCode = "SOX", Currency = "USD", TencentCodeHint = "us.SOX", EastmoneySecIdHint = "251.SOX" },
         // US Stocks & ETFs
         new() { Id = new(Market.US, AssetType.Stock, "NVDA"), Name = "英伟达", DisplayCode = "NVDA", Currency = "USD", TencentCodeHint = "usNVDA", EastmoneySecIdHint = "105.NVDA" },
         new() { Id = new(Market.US, AssetType.Stock, "AAPL"), Name = "苹果", DisplayCode = "AAPL", Currency = "USD", TencentCodeHint = "usAAPL", EastmoneySecIdHint = "105.AAPL" },

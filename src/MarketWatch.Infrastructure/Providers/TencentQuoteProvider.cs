@@ -39,7 +39,8 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         ProviderCapabilities.BatchQuotes |
         ProviderCapabilities.Search |
         ProviderCapabilities.IntradayHk |
-        ProviderCapabilities.IntradayCn;
+        ProviderCapabilities.IntradayCn |
+        ProviderCapabilities.IntradayUs;
 
     public static string? ResolveTencentCode(Instrument instrument)
     {
@@ -428,17 +429,6 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         Instrument instrument,
         CancellationToken cancellationToken = default)
     {
-        if (instrument.Id.Market == Market.US)
-        {
-            return new IntradaySeries
-            {
-                InstrumentId = instrument.Id,
-                Source = Name,
-                IsSupported = false,
-                StatusMessage = "腾讯公开分时接口不支持美股完整分钟线"
-            };
-        }
-
         var txCode = ResolveTencentCode(instrument);
         if (string.IsNullOrWhiteSpace(txCode))
         {
@@ -451,7 +441,9 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             };
         }
 
-        var url = $"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={Uri.EscapeDataString(txCode)}";
+        // Tencent exposes full US minute curves on /UsMinute/query (whereas /minute/query only returns 1 point for US)
+        var endpoint = instrument.Id.Market == Market.US ? "UsMinute" : "minute";
+        var url = $"https://web.ifzq.gtimg.cn/appstock/app/{endpoint}/query?code={Uri.EscapeDataString(txCode)}";
         using var resp = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -470,31 +462,69 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
                 InstrumentId = instrumentId,
                 Source = "Tencent",
                 IsSupported = false,
-                StatusMessage = "未返回分时数据"
+                StatusMessage = "腾讯财经未返回分时数据"
             };
         }
 
         if (!dataNode.TryGetProperty(txCode, out var symNode))
         {
-            // Fallback to first object property
-            var firstProp = dataNode.EnumerateObject().FirstOrDefault();
-            if (firstProp.Value.ValueKind != JsonValueKind.Object)
+            // Fallback to normalized match or first object property
+            var normalizedTx = txCode.Replace(".", "");
+            var matchedProp = dataNode.EnumerateObject()
+                .FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.Object &&
+                                     p.Name.Replace(".", "").Equals(normalizedTx, StringComparison.OrdinalIgnoreCase));
+            if (matchedProp.Value.ValueKind == JsonValueKind.Object)
             {
-                return new IntradaySeries
-                {
-                    InstrumentId = instrumentId,
-                    Source = "Tencent",
-                    IsSupported = false,
-                    StatusMessage = "分时数据中未找到对应标的"
-                };
+                symNode = matchedProp.Value;
             }
-            symNode = firstProp.Value;
+            else
+            {
+                var firstProp = dataNode.EnumerateObject().FirstOrDefault();
+                if (firstProp.Value.ValueKind != JsonValueKind.Object)
+                {
+                    return new IntradaySeries
+                    {
+                        InstrumentId = instrumentId,
+                        Source = "Tencent",
+                        IsSupported = false,
+                        StatusMessage = "腾讯财经分时数据中未找到对应标的"
+                    };
+                }
+                symNode = firstProp.Value;
+            }
         }
 
         decimal? prevClose = null;
         if (symNode.TryGetProperty("qt", out var qtNode) && qtNode.ValueKind == JsonValueKind.Object)
         {
-            var qtArr = qtNode.EnumerateObject().FirstOrDefault().Value;
+            // UsMinute payloads include unrelated keys like "v_usDJI" ahead of the requested symbol;
+            // always match txCode explicitly instead of grabbing FirstOrDefault().
+            JsonElement qtArr = default;
+            if (qtNode.TryGetProperty(txCode, out var exactQt))
+            {
+                qtArr = exactQt;
+            }
+            else
+            {
+                var normalizedTx = txCode.Replace(".", "");
+                foreach (var prop in qtNode.EnumerateObject())
+                {
+                    if (prop.Name.Equals("market", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("zhishu", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.StartsWith("v_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (prop.Name.Equals(txCode, StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Replace(".", "").Equals(normalizedTx, StringComparison.OrdinalIgnoreCase))
+                    {
+                        qtArr = prop.Value;
+                        break;
+                    }
+                }
+            }
+
             if (qtArr.ValueKind == JsonValueKind.Array && qtArr.GetArrayLength() > 4)
             {
                 prevClose = ParsePositiveDecimal(qtArr[4].GetString());
@@ -536,7 +566,9 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
                     long? vol = tokens.Length >= 3 && long.TryParse(tokens[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var v)
                         ? v : null;
 
-                    var ts = ChinaTimeHelper.CreateChinaDateTimeOffset(tradingDate.Value, tm);
+                    var ts = instrumentId.Market == Market.US
+                        ? ChinaTimeHelper.ToChinaTime(ChinaTimeHelper.CreateUsEasternDateTimeOffset(tradingDate.Value, tm))
+                        : ChinaTimeHelper.CreateChinaDateTimeOffset(tradingDate.Value, tm);
                     points.Add(new IntradayPoint(ts, price.Value, null, vol));
                 }
             }
