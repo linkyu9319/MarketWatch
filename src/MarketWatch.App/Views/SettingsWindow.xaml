@@ -390,27 +390,29 @@
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button Content="+ 导入示例（鹏华碳中和）" Command="{Binding AddPenghuaSampleFundCommand}"
-                                                Style="{StaticResource SubtleButtonStyle}" Padding="10,4" Margin="0,0,6,0" />
-                                        <Button Content="+ 新增空白基金" Command="{Binding AddActiveFundCommand}"
-                                                Style="{StaticResource SubtleButtonStyle}" Padding="10,4" />
+                                        <Button Content="+ 华安黄金C" Command="{Binding AddHuaAnGoldSampleFundCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}" Padding="9,4" Margin="0,0,6,0" />
+                                        <Button Content="+ 鹏华碳中和" Command="{Binding AddPenghuaSampleFundCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}" Padding="9,4" Margin="0,0,6,0" />
+                                        <Button Content="+ 空白基金" Command="{Binding AddActiveFundCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}" Padding="9,4" />
                                     </StackPanel>
                                     <StackPanel>
-                                        <TextBlock Text="主动基金前10重仓盘中推算（加权涨跌幅 ÷ 已统计总权重 × 股票仓位）" FontSize="13.5" FontWeight="SemiBold" />
-                                        <TextBlock Text="输入 6 位基金代码即可一键拉取最新季报前 10 重仓股、实际股票仓位与官方确认净值，收盘后自动校准。" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <TextBlock Text="基金盘中估值（主动基前10重仓 / 黄金与指数 ETF 联接）" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="输入 6 位基金代码一键拉取前 10 重仓或目标联接 ETF、真实仓位与官方净值，收盘后自动校准。" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
                                     </StackPanel>
                                 </DockPanel>
 
                                 <!-- Quick Official Import by 6-digit Fund Code -->
                                 <Border Background="{DynamicResource ElevatedBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6" Margin="0,0,0,10">
                                     <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="一键拉取前10重仓与官方净值"
+                                        <Button DockPanel.Dock="Right" Content="一键拉取持仓与官方净值"
                                                 Command="{Binding ImportFundByCodeCommand}"
                                                 Style="{StaticResource PrimaryButtonStyle}" Padding="12,4" Margin="8,0,0,0" />
                                         <TextBox Text="{Binding QuickImportFundCode, UpdateSourceTrigger=PropertyChanged}"
                                                  Style="{StaticResource ModernTextBoxStyle}"
                                                  FontFamily="{StaticResource MonoFont}"
-                                                 Tag="输入 6 位基金代码（如 016530、016531、005827）后按回车或点击右侧拉取"
+                                                 Tag="输入 6 位基金代码（如 000217 华安黄金C、016530 鹏华碳中和、005827）按回车拉取"
                                                  FontSize="12" Padding="7,4">
                                             <TextBox.InputBindings>
                                                 <KeyBinding Key="Return" Command="{Binding ImportFundByCodeCommand}" />

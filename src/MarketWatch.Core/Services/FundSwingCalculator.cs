@@ -491,6 +491,23 @@ public static class FundSwingCalculator
         ]
     };
 
+    public static ActiveFundConfig CreateHuaAnGoldEtfFeederCPreset() => new()
+    {
+        Id = "huaan-gold-c",
+        Name = "华安黄金ETF联接C",
+        FundCode = "000217",
+        PositionFactor = 0.9253m,
+        HoldingsReportDate = "2026-09-30",
+        IsEnabled = true,
+        ShowInMiniWindow = true,
+        BuyThresholdPercent = -2.0m,
+        SellThresholdPercent = 4.0m,
+        Holdings =
+        [
+            CreateHoldingFromCode("518880", "黄金ETF华安", 92.53m)
+        ]
+    };
+
     private static SwingSignalState EvaluateSignal(decimal cumPct, decimal? buyThreshold, decimal? sellThreshold)
     {
         if (buyThreshold.HasValue && cumPct <= buyThreshold.Value)

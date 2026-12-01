@@ -563,17 +563,36 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                        <DockPanel Grid.Row="0" Margin="0,0,0,5">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="+ 黄金C"
+                                        Command="{Binding AddHuaAnGoldSampleFundCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="8,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="一键添加 华安黄金ETF联接C (000217)，穿透跟踪 518880 黄金ETF华安" />
+                                <Button Content="+ 碳中和"
+                                        Command="{Binding AddPenghuaSampleFundCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="8,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="快速加载 鹏华碳中和 (016530) 前10重仓示例" />
+                                <Button Content="管理..."
+                                        Command="{Binding OpenSettingsCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="8,4"
+                                        ToolTip="打开设置手动编辑或批量管理基金持仓" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBox Text="{Binding QuickFundCodeText, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource ModernTextBoxStyle}"
-                                         Tag="输入6位基金代码如016530"
-                                         Width="156"
+                                         Tag="输入6位代码如000217/016530"
+                                         Width="172"
                                          FontSize="11.5"
                                          FontFamily="{StaticResource MonoFont}"
                                          Padding="7,4"
                                          Margin="0,0,5,0"
-                                         ToolTip="输入 6 位基金代码后按回车或点击导入，自动拉取前10重仓、股票仓位与官方净值">
+                                         ToolTip="输入 6 位基金代码（主动基或黄金/指数 ETF 联接基金）按回车或点击导入">
                                     <TextBox.InputBindings>
                                         <KeyBinding Key="Return" Command="{Binding ImportFundByCodeCommand}" />
                                     </TextBox.InputBindings>
@@ -583,40 +602,27 @@
                                         Style="{StaticResource PrimaryButtonStyle}"
                                         Padding="10,4"
                                         Margin="0,0,5,0"
-                                        ToolTip="一键拉取该基金最新前10大重仓股、股票仓位与官方确认净值" />
+                                        ToolTip="一键拉取前10重仓或目标联接ETF、真实仓位与官方确认净值" />
                                 <Button Content="同步净值"
                                         Command="{Binding SyncAllFundsOfficialNavCommand}"
                                         Style="{StaticResource SubtleButtonStyle}"
                                         Padding="9,4"
-                                        Margin="0,0,5,0"
-                                        ToolTip="立即从东方财富/天天基金拉取全部主动基金最新官方确认净值（收盘后自动校准）" />
-                                <Button Content="+ 示例"
-                                        Command="{Binding AddPenghuaSampleFundCommand}"
-                                        Style="{StaticResource SubtleButtonStyle}"
-                                        Padding="8,4"
-                                        Margin="0,0,5,0"
-                                        ToolTip="快速加载鹏华碳中和 (016530) 前10重仓示例" />
-                                <Button Content="管理..."
-                                        Command="{Binding OpenSettingsCommand}"
-                                        Style="{StaticResource SubtleButtonStyle}"
-                                        Padding="8,4"
-                                        ToolTip="打开设置手动编辑或批量管理主动基金重仓股" />
+                                        ToolTip="立即从东方财富/天天基金拉取全部基金最新官方确认净值（收盘后自动校准）" />
                             </StackPanel>
-                            <TextBlock Text="右键卡片可直接设锚点/阈值/7天或同步前10重仓 · 收盘后自动校准官方净值"
-                                       FontSize="11.5"
-                                       Foreground="{DynamicResource TextSecondaryBrush}"
-                                       VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis"
-                                       Margin="0,0,10,0" />
                         </DockPanel>
 
-                        <TextBlock Grid.Row="1"
-                                   Text="{Binding FundActionStatusText}"
-                                   FontSize="11.5"
-                                   Foreground="{DynamicResource AccentBrush}"
-                                   Margin="0,0,0,6"
-                                   TextWrapping="Wrap"
-                                   Visibility="{Binding FundActionStatusText, Converter={StaticResource StringToVisibility}}" />
+                        <StackPanel Grid.Row="1" Margin="0,0,0,6">
+                            <TextBlock Text="支持主动基前10重仓与黄金/指数 ETF 联接基金 · 右键卡片可直接设波段锚点/阈值/7天或同步持仓 · 收盘后自动校准官方净值"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding FundActionStatusText}"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       Margin="0,3,0,0"
+                                       TextWrapping="Wrap"
+                                       Visibility="{Binding FundActionStatusText, Converter={StaticResource StringToVisibility}}" />
+                        </StackPanel>
 
                         <ScrollViewer Grid.Row="2"
                                       VerticalScrollBarVisibility="Auto"
@@ -837,11 +843,11 @@
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
                                     Visibility="{Binding HasActiveFunds, Converter={StaticResource InverseBoolToVisibility}}">
-                            <TextBlock Text="暂未配置主动型基金重仓股估值模型"
+                            <TextBlock Text="暂未配置基金盘中估值模型"
                                        FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        HorizontalAlignment="Center" />
-                            <TextBlock Text="可在上方输入任意 6 位基金代码（如 016530）一键拉取前10重仓、仓位与官方净值，或点「+ 示例」快速体验。"
+                            <TextBlock Text="可在上方输入任意 6 位基金代码（如 000217 华安黄金ETF联接C、016530 鹏华碳中和）一键导入，或点击「+ 黄金C / + 碳中和」快速添加。"
                                        FontSize="12" Foreground="{DynamicResource TextMutedBrush}"
                                        Margin="0,6,0,0" TextWrapping="Wrap" TextAlignment="Center" />
                         </StackPanel>

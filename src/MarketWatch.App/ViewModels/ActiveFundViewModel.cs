@@ -90,7 +90,8 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
     {
         LatestResult = result;
         IsOfficialConfirmed = result.IsOfficialNavConfirmedForLatestQuoteDay;
-        ModeBadgeText = IsOfficialConfirmed ? "官方已确认" : "主动估值";
+        var isEtfFeeder = Config.Holdings.Count == 1 && Config.Holdings[0].InstrumentId.AssetType == AssetType.Etf;
+        ModeBadgeText = IsOfficialConfirmed ? "官方已确认" : (isEtfFeeder ? "ETF联接" : "主动估值");
         MiniModeTag = IsOfficialConfirmed ? "净" : "估";
 
         var displayPct = result.EffectiveDisplayChangePercent;

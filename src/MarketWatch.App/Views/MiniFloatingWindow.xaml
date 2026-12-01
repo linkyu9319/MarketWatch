@@ -306,7 +306,7 @@
                         <Border BorderBrush="{DynamicResource BorderStrongBrush}"
                                 BorderThickness="0,1,0,0"
                                 Padding="0,5,0,2">
-                            <TextBlock Text="主动基金盘中估值"
+                            <TextBlock Text="基金盘中估值"
                                        FontSize="10"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextMutedBrush}" />

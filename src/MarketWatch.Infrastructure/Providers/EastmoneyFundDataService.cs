@@ -40,8 +40,20 @@ public sealed class EastmoneyFundDataService : IFundDataService
         await Task.WhenAll(baseTask, holdingsTask, allocTask).ConfigureAwait(false);
 
         var baseInfo = baseTask.Result;
-        var (holdings, reportDate) = holdingsTask.Result;
-        var stockRatio = allocTask.Result;
+        var (rawHoldings, reportDate, isEtfFeeder) = holdingsTask.Result;
+        var allocJson = allocTask.Result;
+        var positionRatio = ParseAssetPositionRatio(allocJson, isEtfFeeder);
+
+        // For ETF feeder funds (e.g. 000217 华安黄金ETF联接C -> 518880 黄金ETF华安), align displayed weight with ETF ratio
+        IReadOnlyList<FundHolding> holdings = rawHoldings;
+        if (isEtfFeeder && rawHoldings.Count == 1)
+        {
+            var effectiveRatio = positionRatio ?? 0.95m;
+            positionRatio = effectiveRatio;
+            var target = rawHoldings[0].Clone();
+            target.WeightPercent = Math.Round(effectiveRatio * 100m, 2, MidpointRounding.AwayFromZero);
+            holdings = [target];
+        }
 
         // Fallback to lsjz if baseInfo lacked latest official NAV/date/return
         if (baseInfo is null || !baseInfo.LatestNav.HasValue || !baseInfo.LatestNavDate.HasValue)
@@ -67,7 +79,7 @@ public sealed class EastmoneyFundDataService : IFundDataService
         if (holdings.Count == 0)
         {
             var label = string.IsNullOrWhiteSpace(name) ? code : $"{name} ({code})";
-            throw new InvalidOperationException($"基金「{label}」未披露股票重仓持仓（可能为债基、货基、新发基金或 ETF 联接基金）。");
+            throw new InvalidOperationException($"基金「{label}」未披露股票重仓或目标联接 ETF 持仓（可能为纯债基、货基或新发基金）。");
         }
 
         return new FundOfficialProfile(
@@ -76,7 +88,7 @@ public sealed class EastmoneyFundDataService : IFundDataService
             baseInfo?.LatestNav,
             baseInfo?.LatestNavDate,
             baseInfo?.LatestChangePercent,
-            stockRatio,
+            positionRatio,
             reportDate,
             holdings);
     }
@@ -140,13 +152,13 @@ public sealed class EastmoneyFundDataService : IFundDataService
         }
     }
 
-    private async Task<(IReadOnlyList<FundHolding> Holdings, string? ReportDate)> TryFetchHoldingsAsync(string code, CancellationToken ct)
+    private async Task<(IReadOnlyList<FundHolding> Holdings, string? ReportDate, bool IsEtfFeeder)> TryFetchHoldingsAsync(string code, CancellationToken ct)
     {
         try
         {
             var url = $"https://fundmobapi.eastmoney.com/FundMNewApi/FundMNInverstPosition?FCODE={code}&deviceid=Wap&plat=Wap&product=EFund&version=2.0.0";
             var json = await GetStringAsync(url, MobileReferer, ct).ConfigureAwait(false);
-            return ParseHoldings(json);
+            return ParseHoldingsWithMode(json);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -155,17 +167,16 @@ public sealed class EastmoneyFundDataService : IFundDataService
         catch (Exception ex)
         {
             _logger.Warn("FundApi", $"FetchHoldings({code}) failed: {ex.Message}");
-            return ([], null);
+            return ([], null, false);
         }
     }
 
-    private async Task<decimal?> TryFetchStockRatioAsync(string code, CancellationToken ct)
+    private async Task<string?> TryFetchStockRatioAsync(string code, CancellationToken ct)
     {
         try
         {
             var url = $"https://fundmobapi.eastmoney.com/FundMNewApi/FundMNAssetAllocation?FCODE={code}&deviceid=Wap&plat=Wap&product=EFund&version=2.0.0";
-            var json = await GetStringAsync(url, MobileReferer, ct).ConfigureAwait(false);
-            return ParseStockRatio(json);
+            return await GetStringAsync(url, MobileReferer, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -173,7 +184,7 @@ public sealed class EastmoneyFundDataService : IFundDataService
         }
         catch (Exception ex)
         {
-            _logger.Warn("FundApi", $"FetchStockRatio({code}) failed: {ex.Message}");
+            _logger.Warn("FundApi", $"FetchAssetAllocation({code}) failed: {ex.Message}");
             return null;
         }
     }
@@ -241,8 +252,14 @@ public sealed class EastmoneyFundDataService : IFundDataService
 
     public static (IReadOnlyList<FundHolding> Holdings, string? ReportDate) ParseHoldings(string json)
     {
+        var (holdings, reportDate, _) = ParseHoldingsWithMode(json);
+        return (holdings, reportDate);
+    }
+
+    public static (IReadOnlyList<FundHolding> Holdings, string? ReportDate, bool IsEtfFeeder) ParseHoldingsWithMode(string json)
+    {
         if (string.IsNullOrWhiteSpace(json))
-            return ([], null);
+            return ([], null, false);
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -251,44 +268,70 @@ public sealed class EastmoneyFundDataService : IFundDataService
             reportDate = null;
 
         if (!root.TryGetProperty("Datas", out var datas) || datas.ValueKind != JsonValueKind.Object)
-            return ([], reportDate);
-        if (!datas.TryGetProperty("fundStocks", out var stocks) || stocks.ValueKind != JsonValueKind.Array)
-            return ([], reportDate);
+            return ([], reportDate, false);
 
         var result = new List<FundHolding>();
         var seen = new HashSet<InstrumentId>();
 
-        foreach (var item in stocks.EnumerateArray())
+        if (datas.TryGetProperty("fundStocks", out var stocks) && stocks.ValueKind == JsonValueKind.Array)
         {
-            if (result.Count >= 10)
-                break;
-
-            var code = ReadString(item, "GPDM");
-            var name = ReadString(item, "GPJC");
-            var weight = ReadDecimal(item, "JZBL");
-            var newTexch = ReadString(item, "NEWTEXCH");
-
-            if (string.IsNullOrWhiteSpace(code) || weight is not > 0m)
-                continue;
-
-            try
+            foreach (var item in stocks.EnumerateArray())
             {
-                var holding = FundSwingCalculator.CreateHoldingFromEastmoneyExchange(code, name, weight.Value, newTexch);
-                if (seen.Add(holding.InstrumentId))
+                if (result.Count >= 10)
+                    break;
+
+                var code = ReadString(item, "GPDM");
+                var name = ReadString(item, "GPJC");
+                var weight = ReadDecimal(item, "JZBL");
+                var newTexch = ReadString(item, "NEWTEXCH");
+
+                if (string.IsNullOrWhiteSpace(code) || weight is not > 0m)
+                    continue;
+
+                try
                 {
-                    result.Add(holding);
+                    var holding = FundSwingCalculator.CreateHoldingFromEastmoneyExchange(code, name, weight.Value, newTexch);
+                    if (seen.Add(holding.InstrumentId))
+                    {
+                        result.Add(holding);
+                    }
                 }
-            }
-            catch
-            {
-                // Skip malformed entry gracefully
+                catch
+                {
+                    // Skip malformed entry gracefully
+                }
             }
         }
 
-        return (result, reportDate);
+        if (result.Count > 0)
+            return (result, reportDate, false);
+
+        // ETF feeder funds (ETF联接基金, e.g. 000217 华安黄金ETF联接C -> ETFCODE: 518880 黄金ETF华安)
+        var etfCode = ReadString(datas, "ETFCODE")?.Trim();
+        var etfName = ReadString(datas, "ETFSHORTNAME")?.Trim();
+        if (!string.IsNullOrWhiteSpace(etfCode))
+        {
+            try
+            {
+                var holding = FundSwingCalculator.CreateHoldingFromCode(
+                    etfCode,
+                    string.IsNullOrWhiteSpace(etfName) ? etfCode : etfName,
+                    95.00m);
+                result.Add(holding);
+                return (result, reportDate, true);
+            }
+            catch
+            {
+                // Fall through if target ETF code is malformed
+            }
+        }
+
+        return (result, reportDate, false);
     }
 
-    public static decimal? ParseStockRatio(string json)
+    public static decimal? ParseStockRatio(string? json) => ParseAssetPositionRatio(json, isEtfFeeder: false);
+
+    public static decimal? ParseAssetPositionRatio(string? json, bool isEtfFeeder)
     {
         if (string.IsNullOrWhiteSpace(json))
             return null;
@@ -300,7 +343,17 @@ public sealed class EastmoneyFundDataService : IFundDataService
         foreach (var row in datas.EnumerateArray())
         {
             var gp = ReadDecimal(row, "GP");
-            if (gp is > 0m)
+            var jj = ReadDecimal(row, "JJ");
+
+            if (isEtfFeeder)
+            {
+                var combined = (jj is > 0m ? jj.Value : 0m) + (gp is > 0m ? gp.Value : 0m);
+                if (combined > 0m)
+                {
+                    return Math.Round(Math.Clamp(combined / 100m, 0.10m, 1.00m), 4, MidpointRounding.AwayFromZero);
+                }
+            }
+            else if (gp is > 0m)
             {
                 return Math.Round(Math.Clamp(gp.Value / 100m, 0.10m, 1.00m), 4, MidpointRounding.AwayFromZero);
             }

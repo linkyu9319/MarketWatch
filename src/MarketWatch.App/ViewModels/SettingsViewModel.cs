@@ -719,6 +719,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void AddHuaAnGoldSampleFund()
+    {
+        if (ActiveFunds.Any(f => string.Equals(f.FundCode.Trim(), "000217", StringComparison.OrdinalIgnoreCase)))
+        {
+            StatusMessage = "列表中已存在“华安黄金ETF联接C (000217)”。";
+            return;
+        }
+        ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreateHuaAnGoldEtfFeederCPreset()));
+        StatusMessage = "已导入“华安黄金ETF联接C (000217)”（穿透跟踪 518880 黄金ETF华安），点击“保存并生效”即可开始实时推算。";
+    }
+
+    [RelayCommand]
     private void AddPenghuaSampleFund()
     {
         if (ActiveFunds.Any(f => string.Equals(f.FundCode.Trim(), "016530", StringComparison.OrdinalIgnoreCase)

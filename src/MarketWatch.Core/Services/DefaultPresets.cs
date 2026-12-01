@@ -79,6 +79,8 @@ public static class DefaultPresets
         new() { Id = new(Market.CN, AssetType.Stock, "SH600519"), Name = "贵州茅台", DisplayCode = "SH 600519", Currency = "CNY", TencentCodeHint = "sh600519", EastmoneySecIdHint = "1.600519" },
         new() { Id = new(Market.CN, AssetType.Etf, "SH513130"), Name = "恒生科技ETF华泰柏瑞", DisplayCode = "SH 513130", Currency = "CNY", TencentCodeHint = "sh513130", EastmoneySecIdHint = "1.513130" },
         new() { Id = new(Market.CN, AssetType.Etf, "SH513180"), Name = "恒生科技ETF华夏", DisplayCode = "SH 513180", Currency = "CNY", TencentCodeHint = "sh513180", EastmoneySecIdHint = "1.513180" },
+        new() { Id = new(Market.CN, AssetType.Etf, "SH518880"), Name = "黄金ETF华安", DisplayCode = "SH 518880", Currency = "CNY", TencentCodeHint = "sh518880", EastmoneySecIdHint = "1.518880" },
+        new() { Id = new(Market.CN, AssetType.Etf, "SZ159937"), Name = "黄金ETF博时", DisplayCode = "SZ 159937", Currency = "CNY", TencentCodeHint = "sz159937", EastmoneySecIdHint = "0.159937" },
         // US Indices
         new() { Id = NdxId, Name = "纳斯达克100", DisplayCode = "NDX", Currency = "USD", TencentCodeHint = "us.NDX", EastmoneySecIdHint = "100.NDX100" },
         new() { Id = new(Market.US, AssetType.Index, "SPX"), Name = "标普500", DisplayCode = "SPX", Currency = "USD", TencentCodeHint = "us.INX", EastmoneySecIdHint = "100.SPX" },

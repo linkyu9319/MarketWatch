@@ -478,6 +478,28 @@ public sealed partial class MainViewModel : ObservableObject
     private void TestSwingReminder() => TestSwingReminderRequested?.Invoke();
 
     [RelayCommand]
+    private async Task AddHuaAnGoldSampleFundAsync()
+    {
+        try
+        {
+            await _coordinator.UpdateSettingsAsync(s =>
+            {
+                if (s.ActiveFunds.All(f => !string.Equals(f.FundCode.Trim(), "000217", StringComparison.OrdinalIgnoreCase)))
+                {
+                    s.ActiveFunds.Add(FundSwingCalculator.CreateHuaAnGoldEtfFeederCPreset());
+                }
+            }, triggerImmediateRefresh: true);
+            FundActionStatusText = "已添加「华安黄金ETF联接C (000217)」（穿透跟踪 518880 黄金ETF华安），正在同步最新官方净值...";
+            await _coordinator.SyncActiveFundsOfficialNavAsync(force: true);
+            FundActionStatusText = "已就绪：可右键「华安黄金ETF联接C」直接设置波段锚点、买卖阈值与 7 天免赎回费日期。";
+        }
+        catch (Exception ex)
+        {
+            RunOnUi(() => BannerMessage = $"添加华安黄金ETF联接C失败：{ex.Message}");
+        }
+    }
+
+    [RelayCommand]
     private async Task AddPenghuaSampleFundAsync()
     {
         try

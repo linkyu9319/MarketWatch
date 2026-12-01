@@ -173,6 +173,41 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
+    public void EastmoneyFundDataService_ParsesGoldEtfFeeder000217_AndEstimatesFromTargetEtf518880()
+    {
+        const string goldHoldingsJson = """
+        {"Datas":{"fundStocks":[],"fundboods":[],"fundfofs":[],"ETFCODE":"518880","ETFSHORTNAME":"黄金ETF华安"},"Expansion":"2026-09-30"}
+        """;
+        var (holdings, reportDate, isEtfFeeder) = EastmoneyFundDataService.ParseHoldingsWithMode(goldHoldingsJson);
+        Assert.True(isEtfFeeder);
+        Assert.Equal("2026-09-30", reportDate);
+        var targetEtf = Assert.Single(holdings);
+        Assert.Equal(new InstrumentId(Market.CN, AssetType.Etf, "SH518880"), targetEtf.InstrumentId);
+        Assert.Equal("黄金ETF华安", targetEtf.Name);
+        Assert.Equal("sh518880", targetEtf.TencentCodeHint);
+        Assert.Equal("1.518880", targetEtf.EastmoneySecIdHint);
+
+        const string goldAllocJson = """{"Datas":[{"FSRQ":"2026-09-30","GP":"--","ZQ":"--","HB":"6.53","JJ":"92.53"}]}""";
+        Assert.Equal(0.9253m, EastmoneyFundDataService.ParseAssetPositionRatio(goldAllocJson, isEtfFeeder: true));
+
+        var preset = FundSwingCalculator.CreateHuaAnGoldEtfFeederCPreset();
+        Assert.Equal("000217", preset.FundCode);
+        Assert.Equal(0.9253m, preset.PositionFactor);
+        preset.LastConfirmedNav = 2.6336m;
+        preset.LastConfirmedNavDate = new DateOnly(2026, 11, 30);
+
+        var quoteTime = new DateTimeOffset(2026, 12, 1, 14, 45, 0, TimeSpan.FromHours(8));
+        var quotes = new Dictionary<InstrumentId, Quote>
+        {
+            [preset.Holdings[0].InstrumentId] = MakeQuote(preset.Holdings[0].InstrumentId, "黄金ETF华安", 7.411m, -0.42m, quoteTime)
+        };
+        var est = FundSwingCalculator.CalculateActiveFundEstimate(preset, quotes, new DateOnly(2026, 12, 1));
+        Assert.False(est.IsOfficialNavConfirmedForLatestQuoteDay);
+        Assert.Equal(-0.39m, est.EstimatedChangePercent); // -0.42 * 0.9253 = -0.388626 -> -0.39%
+        Assert.Equal(2.6233m, est.EstimatedNav); // 2.6336 * (1 - 0.0039) = 2.62332896 -> 2.6233
+    }
+
+    [Fact]
     public async Task Coordinator_ImportsFundByCode_PreservesSwingOnResync_AndAutoSyncsEveningOfficialNav()
     {
         var dir = Directory.CreateTempSubdirectory("MarketWatch_FundSync_");
