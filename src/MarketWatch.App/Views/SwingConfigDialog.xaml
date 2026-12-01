@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="设置波段锚点与 7 天持有期"
         Icon="pack://application:,,,/MarketWatch;component/Assets/vegetable.png"
-        Width="440"
+        Width="450"
         SizeToContent="Height"
         ResizeMode="NoResize"
         Background="{DynamicResource AppBackgroundBrush}"
@@ -13,9 +13,9 @@
 
     <StackPanel Margin="18">
         <TextBlock x:Name="TargetText" FontSize="15" FontWeight="Bold" Margin="0,0,0,4" />
-        <TextBlock x:Name="CurrentPriceHintText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,14" />
+        <TextBlock x:Name="CurrentPriceHintText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,14" TextWrapping="Wrap" />
 
-        <TextBlock Text="上次买卖基准点位 / 净值（留空则不显示距锚点涨跌幅）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+        <TextBlock x:Name="AnchorLabelText" Text="上次买卖基准点位 / 净值（留空则不显示距锚点涨跌幅）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
         <Grid Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -24,6 +24,23 @@
             <TextBox x:Name="AnchorPriceBox" Style="{StaticResource ModernTextBoxStyle}" Tag="例如 3600.00 或 1.2560" TextChanged="OnInputChanged" />
             <Button Grid.Column="1" x:Name="UseCurrentPriceBtn" Content="填入当前价" Click="OnUseCurrentPriceClick"
                     Style="{StaticResource SubtleButtonStyle}" Margin="8,0,0,0" Padding="10,5" />
+        </Grid>
+
+        <!-- Extra row visible only when configuring an Active Fund -->
+        <Grid x:Name="ActiveFundExtrasGrid" Margin="0,0,0,10" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="最新确认净值（可自动同步）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                <TextBox x:Name="LastConfirmedNavBox" Style="{StaticResource ModernTextBoxStyle}" Tag="例如 1.7980" TextChanged="OnInputChanged" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="股票仓位系数（0.10 ~ 1.50）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                <TextBox x:Name="PositionFactorBox" Style="{StaticResource ModernTextBoxStyle}" Tag="默认 0.92" TextChanged="OnInputChanged" />
+            </StackPanel>
         </Grid>
 
         <Grid Margin="0,0,0,10">

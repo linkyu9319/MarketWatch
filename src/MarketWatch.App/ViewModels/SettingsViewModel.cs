@@ -180,12 +180,40 @@ public sealed partial class EditableFundHoldingViewModel : ObservableObject
     [ObservableProperty] private string _name = "";
     [ObservableProperty] private string _weightText = "";
 
+    public string? OriginalCode { get; set; }
+    public InstrumentId? PreservedInstrumentId { get; set; }
+    public string? PreservedTencentCodeHint { get; set; }
+    public string? PreservedEastmoneySecIdHint { get; set; }
+
     public static EditableFundHoldingViewModel FromModel(FundHolding h) => new()
     {
         Code = h.Code,
+        OriginalCode = h.Code,
         Name = h.Name,
-        WeightText = h.WeightPercent.ToString("0.##", CultureInfo.InvariantCulture)
+        WeightText = h.WeightPercent.ToString("0.##", CultureInfo.InvariantCulture),
+        PreservedInstrumentId = h.InstrumentId,
+        PreservedTencentCodeHint = h.TencentCodeHint,
+        PreservedEastmoneySecIdHint = h.EastmoneySecIdHint
     };
+
+    public FundHolding ToModel(decimal weight)
+    {
+        var trimmedCode = Code.Trim().ToUpperInvariant();
+        if (PreservedInstrumentId.HasValue &&
+            string.Equals(trimmedCode, OriginalCode?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return new FundHolding
+            {
+                InstrumentId = PreservedInstrumentId.Value,
+                Code = trimmedCode,
+                Name = string.IsNullOrWhiteSpace(Name) ? trimmedCode : Name.Trim(),
+                WeightPercent = weight,
+                TencentCodeHint = PreservedTencentCodeHint,
+                EastmoneySecIdHint = PreservedEastmoneySecIdHint
+            };
+        }
+        return FundSwingCalculator.CreateHoldingFromCode(trimmedCode, Name, weight);
+    }
 }
 
 public sealed partial class EditableActiveFundViewModel : ObservableObject
@@ -202,9 +230,16 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
     [ObservableProperty] private string _sellThresholdText = "";
     [ObservableProperty] private string _lastAddDateText = "";
     [ObservableProperty] private string _feePreviewText = "未设";
+    [ObservableProperty] private string _officialSyncInfoText = "";
     [ObservableProperty] private string _newHoldingCode = "";
     [ObservableProperty] private string _newHoldingName = "";
     [ObservableProperty] private string _newHoldingWeight = "";
+
+    public decimal? OriginalConfirmedNav { get; set; }
+    public DateOnly? LastConfirmedNavDate { get; set; }
+    public decimal? LastConfirmedChangePercent { get; set; }
+    public string? HoldingsReportDate { get; set; }
+    public DateTimeOffset? LastSyncedAt { get; set; }
 
     public ObservableCollection<EditableFundHoldingViewModel> Holdings { get; } = new();
 
@@ -225,6 +260,47 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
         }
     }
 
+    public void RefreshOfficialSyncInfo()
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(HoldingsReportDate))
+            parts.Add($"持仓季报：{HoldingsReportDate}");
+        if (OriginalConfirmedNav.HasValue && LastConfirmedNavDate.HasValue)
+        {
+            var pctPart = LastConfirmedChangePercent.HasValue
+                ? $" ({(LastConfirmedChangePercent.Value > 0m ? "+" : "")}{LastConfirmedChangePercent.Value:0.00}%)"
+                : "";
+            parts.Add($"官方净值：{OriginalConfirmedNav.Value:0.0000} [{LastConfirmedNavDate.Value:yyyy-MM-dd}]{pctPart}");
+        }
+        OfficialSyncInfoText = string.Join(" · ", parts);
+    }
+
+    public void ApplyOfficialProfile(FundOfficialProfile profile, DateTimeOffset syncedAt)
+    {
+        if (!string.IsNullOrWhiteSpace(profile.Name))
+            Name = profile.Name;
+        FundCode = profile.FundCode;
+        if (profile.StockPositionRatio.HasValue)
+            PositionFactorText = profile.StockPositionRatio.Value.ToString("0.####", CultureInfo.InvariantCulture);
+        if (profile.LatestNav.HasValue)
+        {
+            LastConfirmedNavText = profile.LatestNav.Value.ToString("0.####", CultureInfo.InvariantCulture);
+            OriginalConfirmedNav = profile.LatestNav.Value;
+        }
+        if (profile.LatestNavDate.HasValue)
+            LastConfirmedNavDate = profile.LatestNavDate.Value;
+        LastConfirmedChangePercent = profile.LatestChangePercent;
+        if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
+            HoldingsReportDate = profile.HoldingsReportDate;
+        LastSyncedAt = syncedAt;
+
+        Holdings.Clear();
+        foreach (var h in profile.TopHoldings)
+            Holdings.Add(EditableFundHoldingViewModel.FromModel(h));
+
+        RefreshOfficialSyncInfo();
+    }
+
     public static EditableActiveFundViewModel FromModel(ActiveFundConfig m)
     {
         var vm = new EditableActiveFundViewModel
@@ -232,11 +308,16 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
             Id = m.Id,
             Name = m.Name,
             FundCode = m.FundCode,
-            PositionFactorText = m.PositionFactor.ToString("0.##", CultureInfo.InvariantCulture),
+            PositionFactorText = m.PositionFactor.ToString("0.####", CultureInfo.InvariantCulture),
             IsEnabled = m.IsEnabled,
             ShowInMiniWindow = m.ShowInMiniWindow,
             AnchorNavText = m.AnchorNav?.ToString("0.####", CultureInfo.InvariantCulture) ?? "",
             LastConfirmedNavText = m.LastConfirmedNav?.ToString("0.####", CultureInfo.InvariantCulture) ?? "",
+            OriginalConfirmedNav = m.LastConfirmedNav,
+            LastConfirmedNavDate = m.LastConfirmedNavDate,
+            LastConfirmedChangePercent = m.LastConfirmedChangePercent,
+            HoldingsReportDate = m.HoldingsReportDate,
+            LastSyncedAt = m.LastSyncedAt,
             BuyThresholdText = m.BuyThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
             SellThresholdText = m.SellThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
             LastAddDateText = m.LastAddPositionDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""
@@ -246,6 +327,7 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
             vm.Holdings.Add(EditableFundHoldingViewModel.FromModel(h));
         }
         vm.RefreshFeePreview();
+        vm.RefreshOfficialSyncInfo();
         return vm;
     }
 
@@ -322,6 +404,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     // Status
     [ObservableProperty] private string _statusMessage = "";
     [ObservableProperty] private string _configPathText = "";
+    [ObservableProperty] private string _quickImportFundCode = "";
+    [ObservableProperty] private bool _isSyncingFund;
 
     public ObservableCollection<EditableReminderRuleViewModel> ReminderRules { get; } = new();
     public ObservableCollection<EditablePriceAlertViewModel> PriceAlerts { get; } = new();
@@ -637,13 +721,94 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void AddPenghuaSampleFund()
     {
-        if (ActiveFunds.Any(f => string.Equals(f.Name.Trim(), "鹏华碳中和", StringComparison.OrdinalIgnoreCase)))
+        if (ActiveFunds.Any(f => string.Equals(f.FundCode.Trim(), "016530", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(f.Name.Trim(), "鹏华碳中和", StringComparison.OrdinalIgnoreCase)))
         {
-            StatusMessage = "列表中已存在“鹏华碳中和”。";
+            StatusMessage = "列表中已存在“鹏华碳中和 (016530)”。";
             return;
         }
         ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset()));
-        StatusMessage = "已导入“鹏华碳中和”及 5 只核心重仓股示例，点击“保存并生效”即可开始实时推算。";
+        StatusMessage = "已导入“鹏华碳中和”前 10 重仓股示例（58.62%），点击“保存并生效”即可开始实时推算。";
+    }
+
+    [RelayCommand]
+    private async Task ImportFundByCodeAsync()
+    {
+        if (IsSyncingFund)
+            return;
+
+        var code = QuickImportFundCode.Trim();
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(code))
+        {
+            StatusMessage = "请输入 6 位数字基金代码（例如 016530 或 016531）。";
+            return;
+        }
+
+        IsSyncingFund = true;
+        StatusMessage = $"正在拉取基金 {code} 的前10重仓、股票仓位与官方确认净值...";
+        try
+        {
+            var profile = await _coordinator.FetchFundProfileAsync(code);
+            var existing = ActiveFunds.FirstOrDefault(f =>
+                string.Equals(f.FundCode.Trim(), profile.FundCode, StringComparison.OrdinalIgnoreCase));
+
+            if (existing is not null)
+            {
+                existing.ApplyOfficialProfile(profile, DateTimeOffset.UtcNow);
+                StatusMessage = $"已更新「{profile.Name} ({profile.FundCode})」前{profile.TopHoldings.Count}重仓与官方净值，请点击“保存并生效”。";
+            }
+            else
+            {
+                var created = new EditableActiveFundViewModel
+                {
+                    IsEnabled = true,
+                    ShowInMiniWindow = true
+                };
+                created.ApplyOfficialProfile(profile, DateTimeOffset.UtcNow);
+                ActiveFunds.Add(created);
+                StatusMessage = $"已拉取「{profile.Name} ({profile.FundCode})」前{profile.TopHoldings.Count}重仓（仓位 {(profile.StockPositionRatio ?? 0.92m) * 100m:0.##}%），请点击“保存并生效”。";
+            }
+            QuickImportFundCode = "";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"拉取失败：{ex.Message}";
+        }
+        finally
+        {
+            IsSyncingFund = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task SyncActiveFundOfficialAsync(EditableActiveFundViewModel? fund)
+    {
+        if (fund is null || IsSyncingFund)
+            return;
+
+        var code = fund.FundCode.Trim();
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(code))
+        {
+            StatusMessage = "请先填写 6 位数字基金代码（如 016530），再点击同步。";
+            return;
+        }
+
+        IsSyncingFund = true;
+        StatusMessage = $"正在同步 {code} 的官方前10重仓、股票仓位与最新净值...";
+        try
+        {
+            var profile = await _coordinator.FetchFundProfileAsync(code);
+            fund.ApplyOfficialProfile(profile, DateTimeOffset.UtcNow);
+            StatusMessage = $"已同步「{profile.Name} ({profile.FundCode})」前{profile.TopHoldings.Count}重仓与官方净值，点击“保存并生效”即可应用。";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"同步失败：{ex.Message}";
+        }
+        finally
+        {
+            IsSyncingFund = false;
+        }
     }
 
     [RelayCommand]
@@ -761,7 +926,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                         StatusMessage = $"基金「{fname}」重仓股 {h.Code} 的权重必须大于 0。";
                         return;
                     }
-                    holdings.Add(FundSwingCalculator.CreateHoldingFromCode(h.Code, h.Name, w));
+                    holdings.Add(h.ToModel(w));
                 }
 
                 if (holdings.Count == 0)
@@ -770,6 +935,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                     return;
                 }
 
+                var navUnchanged = confirmedNav == f.OriginalConfirmedNav;
                 builtFunds.Add(new ActiveFundConfig
                 {
                     Id = f.Id,
@@ -780,6 +946,10 @@ public sealed partial class SettingsViewModel : ObservableObject
                     ShowInMiniWindow = f.ShowInMiniWindow,
                     AnchorNav = anchorNav,
                     LastConfirmedNav = confirmedNav,
+                    LastConfirmedNavDate = navUnchanged ? f.LastConfirmedNavDate : null,
+                    LastConfirmedChangePercent = navUnchanged ? f.LastConfirmedChangePercent : null,
+                    HoldingsReportDate = f.HoldingsReportDate,
+                    LastSyncedAt = f.LastSyncedAt,
                     BuyThresholdPercent = buyTh,
                     SellThresholdPercent = sellTh,
                     LastAddPositionDate = addDate,
@@ -795,9 +965,17 @@ public sealed partial class SettingsViewModel : ObservableObject
                 .ToList();
 
             var prevProvider = _coordinator.Settings.PrimaryProvider;
+            var prevHoldingKeys = _coordinator.Settings.ActiveFunds
+                .SelectMany(x => x.Holdings.Select(h => h.InstrumentId.CanonicalKey))
+                .OrderBy(k => k, StringComparer.Ordinal)
+                .ToList();
+            var newHoldingKeys = builtFunds
+                .SelectMany(x => x.Holdings.Select(h => h.InstrumentId.CanonicalKey))
+                .OrderBy(k => k, StringComparer.Ordinal)
+                .ToList();
             var needRefresh = !string.Equals(prevProvider, PrimaryProvider, StringComparison.OrdinalIgnoreCase)
                               || builtFunds.Count != _coordinator.Settings.ActiveFunds.Count
-                              || builtFunds.Sum(f => f.Holdings.Count) != _coordinator.Settings.ActiveFunds.Sum(f => f.Holdings.Count);
+                              || !prevHoldingKeys.SequenceEqual(newHoldingKeys, StringComparer.Ordinal);
 
             await _coordinator.UpdateSettingsAsync(s =>
             {

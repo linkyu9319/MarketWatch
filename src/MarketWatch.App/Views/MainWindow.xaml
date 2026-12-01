@@ -559,29 +559,66 @@
                           Margin="12,10,12,10">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <DockPanel Grid.Row="0" Margin="0,0,0,8">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="+ 示例：鹏华碳中和"
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBox Text="{Binding QuickFundCodeText, UpdateSourceTrigger=PropertyChanged}"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         Tag="输入6位基金代码如016530"
+                                         Width="156"
+                                         FontSize="11.5"
+                                         FontFamily="{StaticResource MonoFont}"
+                                         Padding="7,4"
+                                         Margin="0,0,5,0"
+                                         ToolTip="输入 6 位基金代码后按回车或点击导入，自动拉取前10重仓、股票仓位与官方净值">
+                                    <TextBox.InputBindings>
+                                        <KeyBinding Key="Return" Command="{Binding ImportFundByCodeCommand}" />
+                                    </TextBox.InputBindings>
+                                </TextBox>
+                                <Button Content="+ 按代码导入"
+                                        Command="{Binding ImportFundByCodeCommand}"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Padding="10,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="一键拉取该基金最新前10大重仓股、股票仓位与官方确认净值" />
+                                <Button Content="同步净值"
+                                        Command="{Binding SyncAllFundsOfficialNavCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="9,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="立即从东方财富/天天基金拉取全部主动基金最新官方确认净值（收盘后自动校准）" />
+                                <Button Content="+ 示例"
                                         Command="{Binding AddPenghuaSampleFundCommand}"
                                         Style="{StaticResource SubtleButtonStyle}"
-                                        Padding="10,4"
-                                        Margin="0,0,6,0" />
-                                <Button Content="管理基金与重仓股..."
+                                        Padding="8,4"
+                                        Margin="0,0,5,0"
+                                        ToolTip="快速加载鹏华碳中和 (016530) 前10重仓示例" />
+                                <Button Content="管理..."
                                         Command="{Binding OpenSettingsCommand}"
-                                        Style="{StaticResource PrimaryButtonStyle}"
-                                        Padding="10,4" />
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="8,4"
+                                        ToolTip="打开设置手动编辑或批量管理主动基金重仓股" />
                             </StackPanel>
-                            <TextBlock Text="按 加权涨跌幅 ÷ 已统计总权重 × 仓位系数（默认 0.92）实时推算盘中预估涨跌幅"
+                            <TextBlock Text="右键卡片可直接设锚点/阈值/7天或同步前10重仓 · 收盘后自动校准官方净值"
                                        FontSize="11.5"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis" />
+                                       TextTrimming="CharacterEllipsis"
+                                       Margin="0,0,10,0" />
                         </DockPanel>
 
-                        <ScrollViewer Grid.Row="1"
+                        <TextBlock Grid.Row="1"
+                                   Text="{Binding FundActionStatusText}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   Margin="0,0,0,6"
+                                   TextWrapping="Wrap"
+                                   Visibility="{Binding FundActionStatusText, Converter={StaticResource StringToVisibility}}" />
+
+                        <ScrollViewer Grid.Row="2"
                                       VerticalScrollBarVisibility="Auto"
                                       Visibility="{Binding HasActiveFunds, Converter={StaticResource BoolToVisibility}}">
                             <ItemsControl ItemsSource="{Binding ActiveFundItems}">
@@ -593,7 +630,39 @@
                                                 CornerRadius="8"
                                                 Padding="12,10"
                                                 Margin="0,0,0,10"
+                                                Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 ToolTip="{Binding TooltipText}">
+                                            <Border.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="设置波段锚点 / 阈值 / 7天持有期..."
+                                                              Command="{Binding PlacementTarget.Tag.ConfigureSwingForActiveFundCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="设为今日加仓（7天免赎回计时）"
+                                                              Command="{Binding PlacementTarget.Tag.SetActiveFundAddDateTodayCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="同步官方前10重仓与最新净值"
+                                                              IsEnabled="{Binding PlacementTarget.DataContext.HasValidSixDigitCode, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              Command="{Binding PlacementTarget.Tag.SyncSingleActiveFundCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="加入 / 移出悬浮小窗"
+                                                              Command="{Binding PlacementTarget.Tag.ToggleActiveFundMiniWindowCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <Separator />
+                                                    <MenuItem Header="上移"
+                                                              Command="{Binding PlacementTarget.Tag.MoveActiveFundUpCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="下移"
+                                                              Command="{Binding PlacementTarget.Tag.MoveActiveFundDownCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <MenuItem Header="复制基金代码"
+                                                              Command="{Binding PlacementTarget.Tag.CopyActiveFundCodeCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                    <Separator />
+                                                    <MenuItem Header="删除该主动基金"
+                                                              Command="{Binding PlacementTarget.Tag.RemoveActiveFundCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                </ContextMenu>
+                                            </Border.ContextMenu>
                                             <StackPanel>
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
@@ -603,10 +672,29 @@
 
                                                     <StackPanel>
                                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <Border Background="{DynamicResource AccentSubtleBrush}"
-                                                                    CornerRadius="4" Padding="5,1" Margin="0,0,8,0">
-                                                                <TextBlock Text="主动估值" FontSize="10" FontWeight="Bold"
-                                                                           Foreground="{DynamicResource AccentBrush}" />
+                                                            <Border CornerRadius="4" Padding="5,1" Margin="0,0,8,0">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsOfficialConfirmed}" Value="True">
+                                                                                <Setter Property="Background" Value="{DynamicResource SuccessSubtleBrush}" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding ModeBadgeText}" FontSize="10" FontWeight="Bold">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsOfficialConfirmed}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
                                                             </Border>
                                                             <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Bold"
                                                                        Foreground="{DynamicResource TextPrimaryBrush}" />
@@ -620,7 +708,7 @@
                                                     </StackPanel>
 
                                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <StackPanel HorizontalAlignment="Right" Margin="0,0,12,0">
+                                                        <StackPanel HorizontalAlignment="Right" Margin="0,0,10,0">
                                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                                                 <TextBlock Text="{Binding EstimatedChangeText}"
                                                                            FontFamily="{StaticResource MonoFont}"
@@ -690,6 +778,16 @@
                                                             </StackPanel>
                                                         </StackPanel>
 
+                                                        <Button Content="波段"
+                                                                Command="{Binding DataContext.ConfigureSwingForActiveFundCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                CommandParameter="{Binding}"
+                                                                Style="{StaticResource SubtleButtonStyle}"
+                                                                Padding="7,3"
+                                                                FontSize="11"
+                                                                Margin="0,0,8,0"
+                                                                VerticalAlignment="Center"
+                                                                ToolTip="设置该基金的波段锚点、买卖阈值与 7 天持有期（也可右键卡片）" />
+
                                                         <CheckBox Content="小窗"
                                                                   IsChecked="{Binding ShowInMiniWindow, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                                   FontSize="11.5"
@@ -735,7 +833,7 @@
                             </ItemsControl>
                         </ScrollViewer>
 
-                        <StackPanel Grid.Row="1"
+                        <StackPanel Grid.Row="2"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
                                     Visibility="{Binding HasActiveFunds, Converter={StaticResource InverseBoolToVisibility}}">
@@ -743,7 +841,7 @@
                                        FontSize="13" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        HorizontalAlignment="Center" />
-                            <TextBlock Text="可点击右上角「+ 示例：鹏华碳中和」快速体验，或在「设置 → 波段与基金估值」中自由添加多只基金与重仓权重。"
+                            <TextBlock Text="可在上方输入任意 6 位基金代码（如 016530）一键拉取前10重仓、仓位与官方净值，或点「+ 示例」快速体验。"
                                        FontSize="12" Foreground="{DynamicResource TextMutedBrush}"
                                        Margin="0,6,0,0" TextWrapping="Wrap" TextAlignment="Center" />
                         </StackPanel>

@@ -40,9 +40,17 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
     [Fact]
     public void ActiveFundEstimate_ComputesPenghuaWeightedFormulaAndExcludesMissingHoldings()
     {
-        var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+        var preset = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+        Assert.Equal(10, preset.Holdings.Count);
+        Assert.Equal(0.9491m, preset.PositionFactor);
+
+        // Verify classic 5-holding weighted formula with 0.92 factor + partial coverage exclusion
+        var fund = preset.Clone();
+        fund.PositionFactor = 0.92m;
+        fund.Holdings = fund.Holdings.Take(5).ToList();
         fund.AnchorNav = 1.0000m;
         fund.LastConfirmedNav = 1.0550m;
+        fund.LastConfirmedNavDate = new DateOnly(2026, 11, 30);
         fund.SellThresholdPercent = 6.0m;
         fund.LastAddPositionDate = new DateOnly(2026, 11, 27);
 
@@ -61,7 +69,9 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
 
         // Weighted sum = 7.49*(-1.73) + 6.94*0.32 + 6.93*10.00 + 6.78*(-6.25) + 5.96*2.76 = 32.6377
         // Covered weight = 34.10; 32.6377 / 34.10 * 0.92 = 0.88055... -> 0.88%
+        Assert.False(est.IsOfficialNavConfirmedForLatestQuoteDay);
         Assert.Equal(0.88m, est.EstimatedChangePercent);
+        Assert.Equal(0.88m, est.EffectiveDisplayChangePercent);
         Assert.Equal(34.10m, est.CoveredWeightPercent);
         Assert.Equal(5, est.PricedHoldingsCount);
         Assert.Equal(1.0643m, est.EstimatedNav); // 1.0550 * 1.0088 = 1.064284 -> 1.0643
@@ -79,6 +89,171 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
         Assert.Equal(27.32m, partial.CoveredWeightPercent);
         // (7.49*-1.73 + 6.94*0.32 + 6.93*10 + 5.96*2.76) / 27.32 * 0.92 = 75.0127 / 27.32 * 0.92 = 2.5260... -> 2.53%
         Assert.Equal(2.53m, partial.EstimatedChangePercent);
+    }
+
+    [Fact]
+    public void ActiveFundEstimate_PostCloseOfficialNavConfirmed_DoesNotDoubleCountAndTransitionsNextDay()
+    {
+        var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+        fund.AnchorNav = 1.7000m;
+        fund.SellThresholdPercent = 6.0m;
+        fund.LastConfirmedNav = 1.8350m;
+        fund.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+        fund.LastConfirmedChangePercent = 2.06m;
+
+        var closeDec1 = new DateTimeOffset(2026, 12, 1, 15, 0, 0, TimeSpan.FromHours(8));
+        var quotesDec1 = fund.Holdings.ToDictionary(
+            h => h.InstrumentId,
+            h => MakeQuote(h.InstrumentId, h.Name, 100m, 3.00m, closeDec1));
+
+        // Same trading day after evening official NAV arrives -> must NOT multiply 1.8350 * (1 + est%)!
+        var confirmed = FundSwingCalculator.CalculateActiveFundEstimate(fund, quotesDec1, new DateOnly(2026, 12, 1));
+        Assert.True(confirmed.IsOfficialNavConfirmedForLatestQuoteDay);
+        Assert.Equal(1.8350m, confirmed.EffectiveNav);
+        Assert.Equal(1.8350m, confirmed.EstimatedNav);
+        Assert.Equal(2.06m, confirmed.EffectiveDisplayChangePercent);
+        Assert.Equal(2.85m, confirmed.EstimatedChangePercent); // 3.00 * 0.9491 = 2.8473 -> 2.85% preserved for comparison
+        Assert.Equal(7.94m, confirmed.Swing.CumulativePercent); // (1.8350 - 1.7000) / 1.7000 * 100 = 7.941... -> 7.94%
+        Assert.Equal(SwingSignalState.SellZone, confirmed.Swing.Signal);
+
+        // Next morning (Dec 2 market opens) -> automatically switches back to intraday projection from 1.8350
+        var openDec2 = new DateTimeOffset(2026, 12, 2, 9, 35, 0, TimeSpan.FromHours(8));
+        var quotesDec2 = fund.Holdings.ToDictionary(
+            h => h.InstrumentId,
+            h => MakeQuote(h.InstrumentId, h.Name, 100m, -2.00m, openDec2));
+
+        var nextDay = FundSwingCalculator.CalculateActiveFundEstimate(fund, quotesDec2, new DateOnly(2026, 12, 2));
+        Assert.False(nextDay.IsOfficialNavConfirmedForLatestQuoteDay);
+        Assert.Equal(-1.90m, nextDay.EstimatedChangePercent); // -2.00 * 0.9491 = -1.8982 -> -1.90%
+        Assert.Equal(-1.90m, nextDay.EffectiveDisplayChangePercent);
+        Assert.Equal(1.8001m, nextDay.EstimatedNav); // 1.8350 * (1 - 0.0190) = 1.800135 -> 1.8001
+    }
+
+    [Fact]
+    public void EastmoneyFundDataService_ParsesOfficialTop10HoldingsStockRatioAndConfirmedNav()
+    {
+        const string holdingsJson = """
+        {"Datas":{"fundStocks":[
+            {"GPDM":"600519","GPJC":"贵州茅台","JZBL":"6.37","NEWTEXCH":"1"},
+            {"GPDM":"00700","GPJC":"腾讯控股","JZBL":"6.06","NEWTEXCH":"116"},
+            {"GPDM":"000568","GPJC":"泸州老窖","JZBL":"4.58","NEWTEXCH":"0"},
+            {"GPDM":"832982","GPJC":"锦波生物","JZBL":"3.10","NEWTEXCH":"0"}
+        ]},"Expansion":"2026-09-30"}
+        """;
+
+        var (holdings, reportDate) = EastmoneyFundDataService.ParseHoldings(holdingsJson);
+        Assert.Equal("2026-09-30", reportDate);
+        Assert.Equal(4, holdings.Count);
+        Assert.Equal(new InstrumentId(Market.CN, AssetType.Stock, "SH600519"), holdings[0].InstrumentId);
+        Assert.Equal("1.600519", holdings[0].EastmoneySecIdHint);
+        Assert.Equal(new InstrumentId(Market.HK, AssetType.Stock, "00700"), holdings[1].InstrumentId);
+        Assert.Equal("116.00700", holdings[1].EastmoneySecIdHint);
+        Assert.Equal("hk00700", holdings[1].TencentCodeHint);
+        Assert.Equal(new InstrumentId(Market.CN, AssetType.Stock, "SZ000568"), holdings[2].InstrumentId);
+        Assert.Equal(new InstrumentId(Market.CN, AssetType.Stock, "BJ832982"), holdings[3].InstrumentId);
+        Assert.Equal("bj832982", holdings[3].TencentCodeHint);
+
+        const string allocJson = """{"Datas":[{"FSRQ":"2026-09-30","GP":"94.91","ZQ":"--"}]}""";
+        Assert.Equal(0.9491m, EastmoneyFundDataService.ParseStockRatio(allocJson));
+
+        const string baseJson = """{"Datas":{"FCODE":"016530","SHORTNAME":"鹏华碳中和主题混合A","DWJZ":"1.798","FSRQ":"2026-11-30","RZDF":"11.88"}}""";
+        var baseInfo = EastmoneyFundDataService.ParseBaseInfo("016530", baseJson);
+        Assert.NotNull(baseInfo);
+        Assert.Equal("鹏华碳中和主题混合A", baseInfo!.ShortName);
+        Assert.Equal(1.798m, baseInfo.LatestNav);
+        Assert.Equal(new DateOnly(2026, 11, 30), baseInfo.LatestNavDate);
+        Assert.Equal(11.88m, baseInfo.LatestChangePercent);
+
+        const string lsjzJson = """{"Data":{"LSJZList":[{"FSRQ":"2026-12-01","DWJZ":"1.8350","JZZZL":"2.06"}]}}""";
+        var lsjz = EastmoneyFundDataService.ParseLsjzNav("016530", lsjzJson);
+        Assert.NotNull(lsjz);
+        Assert.Equal(1.8350m, lsjz!.LatestNav);
+        Assert.Equal(new DateOnly(2026, 12, 1), lsjz.LatestNavDate);
+        Assert.Equal(2.06m, lsjz.LatestChangePercent);
+    }
+
+    [Fact]
+    public async Task Coordinator_ImportsFundByCode_PreservesSwingOnResync_AndAutoSyncsEveningOfficialNav()
+    {
+        var dir = Directory.CreateTempSubdirectory("MarketWatch_FundSync_");
+        try
+        {
+            var clock = new FakeClock(new DateTimeOffset(2026, 12, 1, 14, 30, 0, TimeSpan.FromHours(8)));
+            var logger = new NullLogger();
+            var calendar = new TradingCalendarService();
+            var settingsStore = new JsonSettingsStore(logger, dir.FullName);
+            var historyStore = new JsonHistoryStore(logger, dir.FullName);
+            var desktop = new ControllableDesktop();
+            var provider = new RecordingQuoteProvider(id => MakeQuote(id, id.Code, 100m, 2.0m, clock.UtcNow));
+            var agg = new QuoteAggregatorService([provider], clock, logger);
+
+            var preset = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+            var fundService = new FakeFundDataService
+            {
+                ProfileFactory = code => new FundOfficialProfile(
+                    code,
+                    "鹏华碳中和主题混合A",
+                    1.7980m,
+                    new DateOnly(2026, 11, 30),
+                    11.88m,
+                    0.9491m,
+                    "2026-09-30",
+                    preset.Holdings),
+                NavFactory = code => new FundOfficialNavInfo(
+                    code,
+                    "鹏华碳中和主题混合A",
+                    1.8350m,
+                    new DateOnly(2026, 12, 1),
+                    2.06m)
+            };
+
+            using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger, fundService);
+            await coordinator.InitializeAsync();
+
+            var imported = await coordinator.ImportActiveFundByCodeAsync("016530");
+            Assert.Equal("016530", imported.FundCode);
+            Assert.Equal(10, imported.Holdings.Count);
+            Assert.Equal(0.9491m, imported.PositionFactor);
+            Assert.Equal(1.7980m, imported.LastConfirmedNav);
+            Assert.Equal(new DateOnly(2026, 11, 30), imported.LastConfirmedNavDate);
+
+            // Configure user swing anchor & 7-day add date
+            await coordinator.UpdateSettingsAsync(s =>
+            {
+                var f = s.ActiveFunds[0];
+                f.AnchorNav = 1.7500m;
+                f.BuyThresholdPercent = -3.5m;
+                f.SellThresholdPercent = 6.0m;
+                f.LastAddPositionDate = new DateOnly(2026, 11, 25);
+            });
+
+            // Re-sync full profile -> must preserve user's anchor, thresholds & add date!
+            await coordinator.SyncActiveFundFullAsync(imported.Id);
+            var afterResync = Assert.Single(coordinator.Settings.ActiveFunds);
+            Assert.Equal(1.7500m, afterResync.AnchorNav);
+            Assert.Equal(-3.5m, afterResync.BuyThresholdPercent);
+            Assert.Equal(6.0m, afterResync.SellThresholdPercent);
+            Assert.Equal(new DateOnly(2026, 11, 25), afterResync.LastAddPositionDate);
+
+            // At 19:30 Beijing time on trading day -> auto evening NAV sync picks up Dec 1 official NAV 1.8350 (+2.06%)
+            clock.UtcNow = new DateTimeOffset(2026, 12, 1, 19, 30, 0, TimeSpan.FromHours(8));
+            var updated = await coordinator.SyncActiveFundsOfficialNavAsync(force: false);
+            Assert.Equal(1, updated);
+            var afterEvening = Assert.Single(coordinator.Settings.ActiveFunds);
+            Assert.Equal(1.8350m, afterEvening.LastConfirmedNav);
+            Assert.Equal(new DateOnly(2026, 12, 1), afterEvening.LastConfirmedNavDate);
+            Assert.Equal(2.06m, afterEvening.LastConfirmedChangePercent);
+
+            // Calling auto sync again after Dec 1 is already confirmed -> skipped (0 network calls / 0 updates)
+            var prevNavCalls = fundService.NavCallCount;
+            var secondPass = await coordinator.SyncActiveFundsOfficialNavAsync(force: false);
+            Assert.Equal(0, secondPass);
+            Assert.Equal(prevNavCalls, fundService.NavCallCount);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -167,7 +342,7 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
             var ev = Assert.Single(fired);
             Assert.Equal(2, ev.HitItems.Count);
             Assert.Contains(ev.HitItems, x => x.Name == "恒生科技指数" && x.Signal == SwingSignalState.BuyZone && x.FeeStatus?.IsFeeFree == true);
-            Assert.Contains(ev.HitItems, x => x.Name == "鹏华碳中和" && x.Signal == SwingSignalState.SellZone && x.IsActiveFund);
+            Assert.Contains(ev.HitItems, x => x.Name == "鹏华碳中和主题混合A" && x.Signal == SwingSignalState.SellZone && x.IsActiveFund);
 
             // Subsequent tick at 14:45 -> deduped, must NOT fire again
             clock.UtcNow = new DateTimeOffset(2026, 12, 1, 14, 45, 0, TimeSpan.FromHours(8));
@@ -232,8 +407,63 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                 Assert.Equal("锁4天", miniVm.CompactItems[0].FeeBadgeText);
 
                 var fundItem = Assert.Single(miniVm.ActiveFundItems);
-                Assert.Equal("鹏华碳中和", fundItem.Name);
-                Assert.Equal("+3.68%", fundItem.EstimatedChangeText); // 4.0% * 0.92 = +3.68%
+                Assert.Equal("鹏华碳中和主题混合A", fundItem.Name);
+                Assert.Equal("+3.80%", fundItem.EstimatedChangeText); // 4.0% * 0.9491 = 3.7964% -> +3.80%
+
+                // Verify active fund right-click swing config & today-add commands on MiniWindowViewModel & MainViewModel
+                ActiveFundConfig? requestedFund = null;
+                miniVm.ConfigureSwingForActiveFundRequested += f => requestedFund = f;
+                miniVm.ConfigureSwingForActiveFundCommand.Execute(fundItem);
+                Assert.NotNull(requestedFund);
+                Assert.Equal("016530", requestedFund!.FundCode);
+
+                // Verify SwingConfigDialog instantiates cleanly for ActiveFundConfig
+                var dlg = new MarketWatch.App.Views.SwingConfigDialog(fundItem.Config, fundItem.LatestResult);
+                Assert.Equal("主动基金波段锚点与 7 天持有期", dlg.Title);
+                dlg.Close();
+
+                // Verify MainWindow Active Fund card right-click ContextMenu resolves all commands cleanly
+                var mainVm = new MainViewModel(coordinator, clock, new ThemeManager(), new StubUpdateService());
+                mainVm.SelectGroupTabCommand.Execute("ActiveFunds");
+                var mainWin = new MarketWatch.App.Views.MainWindow(mainVm, coordinator, new ThemeManager())
+                {
+                    AllowTrueClose = true,
+                    ShowActivated = false,
+                    Left = -20000,
+                    Top = -20000
+                };
+                try
+                {
+                    mainWin.Show();
+                    mainWin.UpdateLayout();
+                    await wpf.DrainUiQueueAsync();
+
+                    var fundBorder = FindDescendant<System.Windows.Controls.Border>(
+                        mainWin,
+                        b => b.DataContext is ActiveFundEstimateViewModel && b.ContextMenu is not null);
+                    Assert.NotNull(fundBorder);
+                    Assert.Same(mainVm, fundBorder!.Tag);
+
+                    var ctx = fundBorder.ContextMenu!;
+                    ctx.PlacementTarget = fundBorder;
+                    var menuItems = ctx.Items.OfType<System.Windows.Controls.MenuItem>().ToList();
+                    Assert.True(menuItems.Count >= 7);
+                    Assert.All(menuItems, mi =>
+                    {
+                        Assert.NotNull(mi.Command);
+                        Assert.Same(fundBorder.DataContext, mi.CommandParameter);
+                    });
+
+                    ActiveFundConfig? mainRequested = null;
+                    mainVm.ConfigureSwingForActiveFundRequested += f => mainRequested = f;
+                    menuItems[0].Command!.Execute(menuItems[0].CommandParameter);
+                    Assert.NotNull(mainRequested);
+                    Assert.Equal("016530", mainRequested!.FundCode);
+                }
+                finally
+                {
+                    mainWin.Close();
+                }
 
                 // Verify top-icon alert flash & acknowledgment
                 var clicked = false;
@@ -273,6 +503,59 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
         public void SetEnabled(bool enabled) { }
         public bool IsSessionLocked { get; set; }
         public event Action? SessionUnlocked { add { } remove { } }
+    }
+
+    private static T? FindDescendant<T>(System.Windows.DependencyObject root, Func<T, bool> predicate)
+        where T : System.Windows.DependencyObject
+    {
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T match && predicate(match))
+                return match;
+            var nested = FindDescendant(child, predicate);
+            if (nested is not null)
+                return nested;
+        }
+        return null;
+    }
+
+    private sealed class StubUpdateService : IAppUpdateService
+    {
+        public string CurrentVersion => "1.2.0";
+        public string ReleasesPageUrl => "https://github.com/linkyu9319/MarketWatch/releases";
+        public Task<UpdateStatus> CheckForUpdatesAsync(CancellationToken ct = default) =>
+            Task.FromResult(new UpdateStatus
+            {
+                State = UpdateCheckState.Current,
+                CurrentVersion = CurrentVersion,
+                Message = "当前已是最新版本"
+            });
+        public Task<UpdateInstallResult> DownloadAndStageUpdateAsync(IProgress<(long Received, long Total, string Stage)>? progress = null, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public bool CanApplySelfUpdate(out string reason) { reason = ""; return false; }
+        public void LaunchSelfUpdateScript(string stagedExePath) => throw new NotSupportedException();
+    }
+
+    private sealed class FakeFundDataService : IFundDataService
+    {
+        public int ProfileCallCount { get; private set; }
+        public int NavCallCount { get; private set; }
+        public required Func<string, FundOfficialProfile> ProfileFactory { get; init; }
+        public required Func<string, FundOfficialNavInfo?> NavFactory { get; init; }
+
+        public Task<FundOfficialProfile> FetchFundProfileAsync(string fundCode, CancellationToken cancellationToken = default)
+        {
+            ProfileCallCount++;
+            return Task.FromResult(ProfileFactory(fundCode));
+        }
+
+        public Task<FundOfficialNavInfo?> FetchLatestOfficialNavAsync(string fundCode, CancellationToken cancellationToken = default)
+        {
+            NavCallCount++;
+            return Task.FromResult(NavFactory(fundCode));
+        }
     }
 
     private sealed class RecordingQuoteProvider(Func<InstrumentId, Quote> quoteFactory) : IQuoteProvider

@@ -62,6 +62,9 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isCutoffUrgent;
     [ObservableProperty] private string _nextReminderText = "下一次提醒：--";
     [ObservableProperty] private string _versionBadgeText = "v1.0.0";
+    [ObservableProperty] private string _quickFundCodeText = "";
+    [ObservableProperty] private bool _isFundSyncing;
+    [ObservableProperty] private string _fundActionStatusText = "";
 
     public event Action? OpenSearchRequested;
     public event Action? OpenSettingsRequested;
@@ -72,6 +75,7 @@ public sealed partial class MainViewModel : ObservableObject
     public event Action? TestSwingReminderRequested;
     public event Action<Instrument>? AddPriceAlertForInstrumentRequested;
     public event Action<Instrument>? ConfigureSwingForInstrumentRequested;
+    public event Action<ActiveFundConfig>? ConfigureSwingForActiveFundRequested;
     public event Action? ColumnSortClearRequested;
 
     public Task LastPendingMiniToggleTask { get; private set; } = Task.CompletedTask;
@@ -426,6 +430,7 @@ public sealed partial class MainViewModel : ObservableObject
         IsRefreshing = true;
         ConnectionStatusText = "正在刷新...";
         await _coordinator.RefreshQuotesAsync(forceResetBackoff: true);
+        _ = _coordinator.SyncActiveFundsOfficialNavAsync(force: true);
         if (IsIntradayDrawerOpen && SelectedItem is not null)
         {
             await IntradayChart.LoadForInstrumentAsync(SelectedItem.Instrument);
@@ -479,15 +484,211 @@ public sealed partial class MainViewModel : ObservableObject
         {
             await _coordinator.UpdateSettingsAsync(s =>
             {
-                if (s.ActiveFunds.All(f => !string.Equals(f.Name, "鹏华碳中和", StringComparison.OrdinalIgnoreCase)))
+                if (s.ActiveFunds.All(f => !string.Equals(f.FundCode.Trim(), "016530", StringComparison.OrdinalIgnoreCase)
+                                           && !string.Equals(f.Name, "鹏华碳中和", StringComparison.OrdinalIgnoreCase)))
                 {
                     s.ActiveFunds.Add(FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset());
                 }
             }, triggerImmediateRefresh: true);
+            FundActionStatusText = "已加载鹏华碳中和前10重仓示例，正在同步最新官方净值...";
+            await _coordinator.SyncActiveFundsOfficialNavAsync(force: true);
+            FundActionStatusText = "已就绪：可右键基金卡片直接设置波段锚点、买卖阈值与 7 天持有期。";
         }
         catch (Exception ex)
         {
             RunOnUi(() => BannerMessage = $"添加示例基金失败：{ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    private async Task ImportFundByCodeAsync()
+    {
+        if (IsFundSyncing)
+            return;
+
+        var code = QuickFundCodeText.Trim();
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(code))
+        {
+            FundActionStatusText = "请输入 6 位数字基金代码（例如 016530 或 016531）。";
+            return;
+        }
+
+        IsFundSyncing = true;
+        FundActionStatusText = $"正在拉取 {code} 的前10重仓、股票仓位与官方净值...";
+        try
+        {
+            var imported = await _coordinator.ImportActiveFundByCodeAsync(code);
+            QuickFundCodeText = "";
+            var navPart = imported.LastConfirmedNav.HasValue
+                ? $"，官方净值 {imported.LastConfirmedNav.Value:0.0000}" + (imported.LastConfirmedNavDate.HasValue ? $" ({imported.LastConfirmedNavDate.Value:MM-dd})" : "")
+                : "";
+            FundActionStatusText = $"已导入「{imported.Name} ({imported.FundCode})」：{imported.Holdings.Count} 只重仓、仓位 {imported.PositionFactor * 100m:0.##}%{navPart}。";
+        }
+        catch (Exception ex)
+        {
+            FundActionStatusText = $"导入失败：{ex.Message}";
+        }
+        finally
+        {
+            IsFundSyncing = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task SyncAllFundsOfficialNavAsync()
+    {
+        if (IsFundSyncing)
+            return;
+
+        IsFundSyncing = true;
+        FundActionStatusText = "正在同步主动基金最新官方确认净值...";
+        try
+        {
+            var updated = await _coordinator.SyncActiveFundsOfficialNavAsync(force: true);
+            FundActionStatusText = updated > 0
+                ? $"已同步 {updated} 只基金的最新官方确认净值。"
+                : "官方确认净值已是最新（每日官方净值通常在收盘后 19:00–22:00 公布）。";
+        }
+        catch (Exception ex)
+        {
+            FundActionStatusText = $"同步官方净值失败：{ex.Message}";
+        }
+        finally
+        {
+            IsFundSyncing = false;
+        }
+    }
+
+    [RelayCommand]
+    private void ConfigureSwingForActiveFund(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is not null)
+        {
+            ConfigureSwingForActiveFundRequested?.Invoke(fund.Config.Clone());
+        }
+    }
+
+    [RelayCommand]
+    private async Task SetActiveFundAddDateTodayAsync(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null)
+            return;
+        var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
+        try
+        {
+            await _coordinator.UpdateSettingsAsync(s =>
+            {
+                var target = s.ActiveFunds.FirstOrDefault(f => f.Id == fund.FundId);
+                if (target is not null)
+                {
+                    target.LastAddPositionDate = today;
+                }
+            });
+            FundActionStatusText = $"已将「{fund.Name}」最近加仓日期设为今天（{today:yyyy-MM-dd}），满 7 天解锁日：{today.AddDays(7):yyyy-MM-dd}。";
+        }
+        catch (Exception ex)
+        {
+            FundActionStatusText = $"保存加仓日期失败：{ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private async Task SyncSingleActiveFundAsync(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null || IsFundSyncing)
+            return;
+
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(fund.Config.FundCode))
+        {
+            FundActionStatusText = $"「{fund.Name}」未配置 6 位数字基金代码，无法自动同步官方数据。";
+            return;
+        }
+
+        IsFundSyncing = true;
+        FundActionStatusText = $"正在同步「{fund.Name} ({fund.Config.FundCode})」官方前10重仓与最新净值...";
+        try
+        {
+            var profile = await _coordinator.SyncActiveFundFullAsync(fund.FundId);
+            var navPart = profile.LatestNav.HasValue
+                ? $"，官方净值 {profile.LatestNav.Value:0.0000}" + (profile.LatestNavDate.HasValue ? $" ({profile.LatestNavDate.Value:MM-dd})" : "")
+                : "";
+            FundActionStatusText = $"同步完成：{profile.Name} 前{profile.TopHoldings.Count}重仓（{profile.HoldingsReportDate ?? "最新季报"}）{navPart}。";
+        }
+        catch (Exception ex)
+        {
+            FundActionStatusText = $"同步失败：{ex.Message}";
+        }
+        finally
+        {
+            IsFundSyncing = false;
+        }
+    }
+
+    [RelayCommand]
+    private Task ToggleActiveFundMiniWindowAsync(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null)
+            return Task.CompletedTask;
+        return PersistActiveFundMiniToggleAsync(fund.FundId, !fund.ShowInMiniWindow);
+    }
+
+    [RelayCommand]
+    private Task MoveActiveFundUpAsync(ActiveFundEstimateViewModel? fund) => MoveActiveFundRelativeAsync(fund, -1);
+
+    [RelayCommand]
+    private Task MoveActiveFundDownAsync(ActiveFundEstimateViewModel? fund) => MoveActiveFundRelativeAsync(fund, +1);
+
+    private async Task MoveActiveFundRelativeAsync(ActiveFundEstimateViewModel? fund, int delta)
+    {
+        if (fund is null)
+            return;
+        try
+        {
+            await _coordinator.UpdateSettingsAsync(s =>
+            {
+                var idx = s.ActiveFunds.FindIndex(f => f.Id == fund.FundId);
+                var targetIdx = idx + delta;
+                if (idx >= 0 && targetIdx >= 0 && targetIdx < s.ActiveFunds.Count)
+                {
+                    (s.ActiveFunds[targetIdx], s.ActiveFunds[idx]) = (s.ActiveFunds[idx], s.ActiveFunds[targetIdx]);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            FundActionStatusText = $"调整排序失败：{ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void CopyActiveFundCode(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null || string.IsNullOrWhiteSpace(fund.Config.FundCode))
+            return;
+        try
+        {
+            System.Windows.Clipboard.SetText(fund.Config.FundCode.Trim());
+            FundActionStatusText = $"已复制基金代码：{fund.Config.FundCode.Trim()}";
+        }
+        catch { }
+    }
+
+    [RelayCommand]
+    private async Task RemoveActiveFundAsync(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null)
+            return;
+        try
+        {
+            await _coordinator.UpdateSettingsAsync(s =>
+            {
+                s.ActiveFunds.RemoveAll(f => f.Id == fund.FundId);
+            });
+            FundActionStatusText = $"已移除主动基金「{fund.Name}」。";
+        }
+        catch (Exception ex)
+        {
+            FundActionStatusText = $"移除基金失败：{ex.Message}";
         }
     }
 

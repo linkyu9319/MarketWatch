@@ -141,11 +141,27 @@ public static class FundSwingCalculator
             ? Math.Round((weightedChangeSum / coveredWeight) * factor, 2, MidpointRounding.AwayFromZero)
             : null;
 
+        var latestQuoteDate = latestQuoteTime.HasValue
+            ? ChinaTimeHelper.GetChinaDate(latestQuoteTime.Value)
+            : (DateOnly?)null;
+        var isOfficialConfirmed = fund.LastConfirmedNav is > 0m &&
+                                  fund.LastConfirmedNavDate.HasValue &&
+                                  ((latestQuoteDate.HasValue && fund.LastConfirmedNavDate.Value >= latestQuoteDate.Value) ||
+                                   (!latestQuoteDate.HasValue && fund.LastConfirmedNavDate.Value >= todayChinaDate));
+
         decimal? estNav = null;
-        if (fund.LastConfirmedNav.HasValue && fund.LastConfirmedNav.Value > 0m && estChangePct.HasValue)
+        if (isOfficialConfirmed)
+        {
+            estNav = fund.LastConfirmedNav;
+        }
+        else if (fund.LastConfirmedNav.HasValue && fund.LastConfirmedNav.Value > 0m && estChangePct.HasValue)
         {
             estNav = Math.Round(fund.LastConfirmedNav.Value * (1m + estChangePct.Value / 100m), 4, MidpointRounding.AwayFromZero);
         }
+
+        var effectiveDailyPct = isOfficialConfirmed && fund.LastConfirmedChangePercent.HasValue
+            ? fund.LastConfirmedChangePercent
+            : estChangePct;
 
         SwingEvaluation swing;
         if (fund.AnchorNav.HasValue && fund.AnchorNav.Value > 0m)
@@ -153,20 +169,21 @@ public static class FundSwingCalculator
             var effectiveNav = estNav ?? (fund.LastConfirmedNav is > 0m ? fund.LastConfirmedNav : null);
             swing = EvaluatePriceSwing(effectiveNav, fund.AnchorNav, fund.BuyThresholdPercent, fund.SellThresholdPercent);
         }
-        else if ((fund.BuyThresholdPercent.HasValue || fund.SellThresholdPercent.HasValue) && estChangePct.HasValue)
+        else if ((fund.BuyThresholdPercent.HasValue || fund.SellThresholdPercent.HasValue) && effectiveDailyPct.HasValue)
         {
-            var signal = EvaluateSignal(estChangePct.Value, fund.BuyThresholdPercent, fund.SellThresholdPercent);
-            var sign = estChangePct.Value > 0m ? "+" : "";
+            var signal = EvaluateSignal(effectiveDailyPct.Value, fund.BuyThresholdPercent, fund.SellThresholdPercent);
+            var sign = effectiveDailyPct.Value > 0m ? "+" : "";
             var badge = signal switch
             {
-                SwingSignalState.BuyZone => $"买 {sign}{estChangePct.Value:0.00}%",
-                SwingSignalState.SellZone => $"卖 {sign}{estChangePct.Value:0.00}%",
+                SwingSignalState.BuyZone => $"买 {sign}{effectiveDailyPct.Value:0.00}%",
+                SwingSignalState.SellZone => $"卖 {sign}{effectiveDailyPct.Value:0.00}%",
                 _ => ""
             };
+            var basisLabel = isOfficialConfirmed && fund.LastConfirmedChangePercent.HasValue ? "官方日涨跌" : "盘中推算";
             var detail = signal == SwingSignalState.None
-                ? $"盘中推算 {sign}{estChangePct.Value:0.00}%（未设置锚点净值，按当日推算涨跌幅比对阈值）"
-                : $"盘中推算 {sign}{estChangePct.Value:0.00}%，已触及{(signal == SwingSignalState.BuyZone ? "买入" : "卖出")}阈值";
-            swing = new SwingEvaluation(estChangePct.Value, signal, true, badge, detail);
+                ? $"{basisLabel} {sign}{effectiveDailyPct.Value:0.00}%（未设置锚点净值，按当日涨跌幅比对阈值）"
+                : $"{basisLabel} {sign}{effectiveDailyPct.Value:0.00}%，已触及{(signal == SwingSignalState.BuyZone ? "买入" : "卖出")}阈值";
+            swing = new SwingEvaluation(effectiveDailyPct.Value, signal, !isOfficialConfirmed, badge, detail);
         }
         else
         {
@@ -186,7 +203,11 @@ public static class FundSwingCalculator
             latestQuoteTime,
             breakdown,
             swing,
-            feeStatus);
+            feeStatus,
+            isOfficialConfirmed,
+            fund.LastConfirmedNav,
+            fund.LastConfirmedNavDate,
+            fund.LastConfirmedChangePercent);
     }
 
     public static IReadOnlyList<SwingClosingAlertItem> EvaluateSwingClosingHits(
@@ -241,8 +262,9 @@ public static class FundSwingCalculator
             var threshold = est.Swing.Signal == SwingSignalState.BuyZone
                 ? fund.BuyThresholdPercent
                 : fund.SellThresholdPercent;
-            var estText = est.EstimatedChangePercent.HasValue
-                ? $"估值 {(est.EstimatedChangePercent.Value > 0m ? "+" : "")}{est.EstimatedChangePercent.Value:0.00}%"
+            var displayPct = est.EffectiveDisplayChangePercent;
+            var estText = displayPct.HasValue
+                ? $"{(est.IsOfficialNavConfirmedForLatestQuoteDay ? "官方" : "估值")} {(displayPct.Value > 0m ? "+" : "")}{displayPct.Value:0.00}%"
                 : "估值 --";
 
             hits.Add(new SwingClosingAlertItem(
@@ -250,7 +272,7 @@ public static class FundSwingCalculator
                 fund.Name,
                 string.IsNullOrWhiteSpace(fund.FundCode) ? "主动估值" : fund.FundCode,
                 est.Swing.Signal,
-                est.EstimatedChangePercent,
+                displayPct,
                 est.Swing.CumulativePercent,
                 threshold,
                 estText,
@@ -261,13 +283,94 @@ public static class FundSwingCalculator
         return hits;
     }
 
+    public static bool IsValidSixDigitFundCode(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            return false;
+        var trimmed = code.Trim();
+        return trimmed.Length == 6 && trimmed.All(char.IsDigit);
+    }
+
+    public static FundHolding CreateHoldingFromEastmoneyExchange(
+        string rawCode,
+        string? name,
+        decimal weightPercent,
+        string? newTexch)
+    {
+        var code = (rawCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(code))
+            throw new ArgumentException("股票代码不能为空", nameof(rawCode));
+
+        var ex = (newTexch ?? string.Empty).Trim();
+        var cleanName = string.IsNullOrWhiteSpace(name) ? code : name.Trim();
+
+        if (ex == "1" && code.Length == 6 && code.All(char.IsDigit))
+        {
+            var asset = code.StartsWith('5') ? AssetType.Etf : AssetType.Stock;
+            return new FundHolding
+            {
+                InstrumentId = new InstrumentId(Market.CN, asset, "SH" + code),
+                Code = code,
+                Name = cleanName,
+                WeightPercent = weightPercent,
+                TencentCodeHint = "sh" + code,
+                EastmoneySecIdHint = "1." + code
+            };
+        }
+
+        if (ex == "0" && code.Length == 6 && code.All(char.IsDigit))
+        {
+            var isBj = code.StartsWith('8') || code.StartsWith('4') || code.StartsWith("92");
+            var prefix = isBj ? "BJ" : "SZ";
+            var asset = !isBj && (code.StartsWith("15") || code.StartsWith("16")) ? AssetType.Etf : AssetType.Stock;
+            return new FundHolding
+            {
+                InstrumentId = new InstrumentId(Market.CN, asset, prefix + code),
+                Code = code,
+                Name = cleanName,
+                WeightPercent = weightPercent,
+                TencentCodeHint = prefix.ToLowerInvariant() + code,
+                EastmoneySecIdHint = "0." + code
+            };
+        }
+
+        if (ex == "116" && code.All(char.IsDigit))
+        {
+            var hkCode = code.PadLeft(5, '0');
+            return new FundHolding
+            {
+                InstrumentId = new InstrumentId(Market.HK, AssetType.Stock, hkCode),
+                Code = hkCode,
+                Name = cleanName,
+                WeightPercent = weightPercent,
+                TencentCodeHint = "hk" + hkCode,
+                EastmoneySecIdHint = "116." + hkCode
+            };
+        }
+
+        if (ex is "105" or "106" or "107")
+        {
+            return new FundHolding
+            {
+                InstrumentId = new InstrumentId(Market.US, AssetType.Stock, code),
+                Code = code,
+                Name = cleanName,
+                WeightPercent = weightPercent,
+                TencentCodeHint = "us" + code,
+                EastmoneySecIdHint = $"{ex}.{code}"
+            };
+        }
+
+        return CreateHoldingFromCode(code, cleanName, weightPercent);
+    }
+
     public static FundHolding CreateHoldingFromCode(string rawCode, string? name, decimal weightPercent)
     {
         var trimmed = (rawCode ?? string.Empty).Trim().ToUpperInvariant();
         if (string.IsNullOrWhiteSpace(trimmed))
             throw new ArgumentException("股票代码不能为空", nameof(rawCode));
 
-        // Strip common prefixes like SH/SZ/HK/US
+        // Strip common prefixes like SH/SZ/BJ/HK/US
         if (trimmed.StartsWith("SH") && trimmed.Length == 8 && trimmed[2..].All(char.IsDigit))
         {
             var digits = trimmed[2..];
@@ -298,13 +401,28 @@ public static class FundSwingCalculator
             };
         }
 
-        // Standard 6-digit A-share / ETF code (6xx/688/5xx -> SH, 0xx/3xx/15x/16x -> SZ)
+        if (trimmed.StartsWith("BJ") && trimmed.Length == 8 && trimmed[2..].All(char.IsDigit))
+        {
+            var digits = trimmed[2..];
+            return new FundHolding
+            {
+                InstrumentId = new InstrumentId(Market.CN, AssetType.Stock, "BJ" + digits),
+                Code = digits,
+                Name = string.IsNullOrWhiteSpace(name) ? digits : name.Trim(),
+                WeightPercent = weightPercent,
+                TencentCodeHint = "bj" + digits,
+                EastmoneySecIdHint = "0." + digits
+            };
+        }
+
+        // Standard 6-digit A-share / ETF / BSE code (6xx/688/5xx -> SH, 8xx/4xx/92x -> BJ, 0xx/3xx/15x/16x -> SZ)
         if (trimmed.Length == 6 && trimmed.All(char.IsDigit))
         {
             var isSh = trimmed.StartsWith('6') || trimmed.StartsWith('5');
-            var prefix = isSh ? "SH" : "SZ";
+            var isBj = !isSh && (trimmed.StartsWith('8') || trimmed.StartsWith('4') || trimmed.StartsWith("92"));
+            var prefix = isSh ? "SH" : (isBj ? "BJ" : "SZ");
             var emPrefix = isSh ? "1" : "0";
-            var asset = (isSh && trimmed.StartsWith('5')) || (!isSh && (trimmed.StartsWith("15") || trimmed.StartsWith("16")))
+            var asset = (isSh && trimmed.StartsWith('5')) || (!isSh && !isBj && (trimmed.StartsWith("15") || trimmed.StartsWith("16")))
                 ? AssetType.Etf
                 : AssetType.Stock;
             return new FundHolding
@@ -350,9 +468,10 @@ public static class FundSwingCalculator
     public static ActiveFundConfig CreatePenghuaCarbonNeutralityPreset() => new()
     {
         Id = "penghua-carbon",
-        Name = "鹏华碳中和",
+        Name = "鹏华碳中和主题混合A",
         FundCode = "016530",
-        PositionFactor = DefaultPositionFactor,
+        PositionFactor = 0.9491m,
+        HoldingsReportDate = "2026-09-30",
         IsEnabled = true,
         ShowInMiniWindow = true,
         BuyThresholdPercent = -3.5m,
@@ -363,7 +482,12 @@ public static class FundSwingCalculator
             CreateHoldingFromCode("603667", "五洲新春", 6.94m),
             CreateHoldingFromCode("603009", "北特科技", 6.93m),
             CreateHoldingFromCode("688017", "绿的谐波", 6.78m),
-            CreateHoldingFromCode("603119", "浙江荣泰", 5.96m)
+            CreateHoldingFromCode("603119", "浙江荣泰", 5.96m),
+            CreateHoldingFromCode("002779", "中坚科技", 5.82m),
+            CreateHoldingFromCode("300969", "恒帅股份", 5.17m),
+            CreateHoldingFromCode("301529", "福赛科技", 5.12m),
+            CreateHoldingFromCode("300984", "金沃股份", 4.56m),
+            CreateHoldingFromCode("603626", "科森科技", 3.85m)
         ]
     };
 

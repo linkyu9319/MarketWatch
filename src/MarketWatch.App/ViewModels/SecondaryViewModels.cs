@@ -87,6 +87,8 @@ public sealed partial class MiniWindowViewModel : ObservableObject
     [ObservableProperty] private string _alertFlashText = "";
 
     public event Action? AlertIndicatorClicked;
+    public event Action<Instrument>? ConfigureSwingForInstrumentRequested;
+    public event Action<ActiveFundConfig>? ConfigureSwingForActiveFundRequested;
 
     public MiniWindowViewModel(AppStateCoordinator coordinator, IClock clock, ThemeManager themeManager)
     {
@@ -118,6 +120,36 @@ public sealed partial class MiniWindowViewModel : ObservableObject
         IsAlertFlashing = false;
         AlertFlashText = "";
         AlertIndicatorClicked?.Invoke();
+    }
+
+    [RelayCommand]
+    private void ConfigureSwingForWatchlistItem(WatchlistItemViewModel? item)
+    {
+        if (item is not null)
+        {
+            ConfigureSwingForInstrumentRequested?.Invoke(item.Instrument.Clone());
+        }
+    }
+
+    [RelayCommand]
+    private void ConfigureSwingForActiveFund(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is not null)
+        {
+            ConfigureSwingForActiveFundRequested?.Invoke(fund.Config.Clone());
+        }
+    }
+
+    [RelayCommand]
+    private async Task SyncActiveFundFromMiniAsync(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null || !FundSwingCalculator.IsValidSixDigitFundCode(fund.Config.FundCode))
+            return;
+        try
+        {
+            await _coordinator.SyncActiveFundFullAsync(fund.FundId);
+        }
+        catch { }
     }
 
     private void Sync(AppSettings settings)

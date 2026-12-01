@@ -53,9 +53,30 @@ public sealed class ActiveFundConfig
     public decimal? AnchorNav { get; set; }
 
     /// <summary>
-    /// Optional latest confirmed NAV (yesterday's NAV) used together with intraday estimate to project live NAV.
+    /// Optional latest confirmed NAV used together with intraday estimate to project live NAV,
+    /// or displayed directly when already confirmed for the latest trading day.
     /// </summary>
     public decimal? LastConfirmedNav { get; set; }
+
+    /// <summary>
+    /// Official trading date (FSRQ) of <see cref="LastConfirmedNav"/> when synced from official fund API.
+    /// </summary>
+    public DateOnly? LastConfirmedNavDate { get; set; }
+
+    /// <summary>
+    /// Official daily change percent (RZDF/JZZZL) on <see cref="LastConfirmedNavDate"/>.
+    /// </summary>
+    public decimal? LastConfirmedChangePercent { get; set; }
+
+    /// <summary>
+    /// Quarterly report date of the synced top holdings (e.g., "2026-09-30").
+    /// </summary>
+    public string? HoldingsReportDate { get; set; }
+
+    /// <summary>
+    /// Timestamp of the last successful official fund API sync.
+    /// </summary>
+    public DateTimeOffset? LastSyncedAt { get; set; }
 
     /// <summary>
     /// Target buy threshold in percent (e.g., -3.5 means trigger BuyZone when <= -3.5%).
@@ -84,12 +105,33 @@ public sealed class ActiveFundConfig
         ShowInMiniWindow = ShowInMiniWindow,
         AnchorNav = AnchorNav,
         LastConfirmedNav = LastConfirmedNav,
+        LastConfirmedNavDate = LastConfirmedNavDate,
+        LastConfirmedChangePercent = LastConfirmedChangePercent,
+        HoldingsReportDate = HoldingsReportDate,
+        LastSyncedAt = LastSyncedAt,
         BuyThresholdPercent = BuyThresholdPercent,
         SellThresholdPercent = SellThresholdPercent,
         LastAddPositionDate = LastAddPositionDate,
         Holdings = Holdings.Select(h => h.Clone()).ToList()
     };
 }
+
+public sealed record FundOfficialNavInfo(
+    string FundCode,
+    string? ShortName,
+    decimal? LatestNav,
+    DateOnly? LatestNavDate,
+    decimal? LatestChangePercent);
+
+public sealed record FundOfficialProfile(
+    string FundCode,
+    string Name,
+    decimal? LatestNav,
+    DateOnly? LatestNavDate,
+    decimal? LatestChangePercent,
+    decimal? StockPositionRatio,
+    string? HoldingsReportDate,
+    IReadOnlyList<FundHolding> TopHoldings);
 
 public sealed record SwingEvaluation(
     decimal? CumulativePercent,
@@ -127,7 +169,22 @@ public sealed record ActiveFundEstimateResult(
     DateTimeOffset? LatestQuoteTime,
     IReadOnlyList<HoldingQuoteContribution> HoldingBreakdown,
     SwingEvaluation Swing,
-    SevenDayFeeStatus? FeeStatus);
+    SevenDayFeeStatus? FeeStatus,
+    bool IsOfficialNavConfirmedForLatestQuoteDay = false,
+    decimal? OfficialConfirmedNav = null,
+    DateOnly? OfficialConfirmedNavDate = null,
+    decimal? OfficialConfirmedChangePercent = null)
+{
+    public decimal? EffectiveDisplayChangePercent =>
+        IsOfficialNavConfirmedForLatestQuoteDay && OfficialConfirmedChangePercent.HasValue
+            ? OfficialConfirmedChangePercent
+            : EstimatedChangePercent;
+
+    public decimal? EffectiveNav =>
+        IsOfficialNavConfirmedForLatestQuoteDay && OfficialConfirmedNav.HasValue
+            ? OfficialConfirmedNav
+            : EstimatedNav ?? (Fund.LastConfirmedNav is > 0m ? Fund.LastConfirmedNav : null);
+}
 
 public sealed record SwingClosingAlertItem(
     string TargetKey,

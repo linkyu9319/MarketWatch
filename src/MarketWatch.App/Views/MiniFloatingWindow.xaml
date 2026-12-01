@@ -179,10 +179,19 @@
                                   Visibility="{Binding HasCompactItems, Converter={StaticResource BoolToVisibility}}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                <Border Background="Transparent"
+                                        BorderBrush="{DynamicResource BorderSubtleBrush}"
                                         BorderThickness="0,1,0,0"
                                         Padding="0,5.5"
+                                        Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}"
                                         ToolTip="{Binding ErrorTooltip}">
+                                    <Border.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="设置波段锚点 / 阈值 / 7天持有期..."
+                                                      Command="{Binding PlacementTarget.Tag.ConfigureSwingForWatchlistItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                        </ContextMenu>
+                                    </Border.ContextMenu>
                                     <StackPanel>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -306,10 +315,23 @@
                         <ItemsControl ItemsSource="{Binding ActiveFundItems}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                    <Border Background="Transparent"
+                                            BorderBrush="{DynamicResource BorderSubtleBrush}"
                                             BorderThickness="0,1,0,0"
                                             Padding="0,5.5"
+                                            Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}"
                                             ToolTip="{Binding TooltipText}">
+                                        <Border.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="设置波段锚点 / 阈值 / 7天持有期..."
+                                                          Command="{Binding PlacementTarget.Tag.ConfigureSwingForActiveFundCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                <MenuItem Header="同步官方前10重仓与最新净值"
+                                                          IsEnabled="{Binding PlacementTarget.DataContext.HasValidSixDigitCode, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          Command="{Binding PlacementTarget.Tag.SyncActiveFundFromMiniCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
                                         <StackPanel>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
@@ -318,11 +340,30 @@
                                                 </Grid.ColumnDefinitions>
 
                                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Border Background="{DynamicResource AccentSubtleBrush}"
-                                                            CornerRadius="3" Padding="4,0.5" Margin="0,0,5,0"
+                                                    <Border CornerRadius="3" Padding="4,0.5" Margin="0,0,5,0"
                                                             VerticalAlignment="Center">
-                                                        <TextBlock Text="估" FontSize="9.5" FontWeight="Bold"
-                                                                   Foreground="{DynamicResource AccentBrush}" />
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsOfficialConfirmed}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource SuccessSubtleBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding MiniModeTag}" FontSize="9.5" FontWeight="Bold">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsOfficialConfirmed}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
                                                     </Border>
                                                     <TextBlock Text="{Binding Name}"
                                                                FontSize="12"

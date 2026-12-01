@@ -392,14 +392,32 @@
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                         <Button Content="+ 导入示例（鹏华碳中和）" Command="{Binding AddPenghuaSampleFundCommand}"
                                                 Style="{StaticResource SubtleButtonStyle}" Padding="10,4" Margin="0,0,6,0" />
-                                        <Button Content="+ 新增主动基金" Command="{Binding AddActiveFundCommand}"
-                                                Style="{StaticResource PrimaryButtonStyle}" Padding="10,4" />
+                                        <Button Content="+ 新增空白基金" Command="{Binding AddActiveFundCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}" Padding="10,4" />
                                     </StackPanel>
                                     <StackPanel>
-                                        <TextBlock Text="主动基金重仓股盘中推算（加权涨跌幅 ÷ 已统计总权重 × 仓位系数）" FontSize="13.5" FontWeight="SemiBold" />
-                                        <TextBlock Text="支持配置多只主动型基金，重仓股行情将随主轮询自动同步，无需手工加入自选表。" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <TextBlock Text="主动基金前10重仓盘中推算（加权涨跌幅 ÷ 已统计总权重 × 股票仓位）" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="输入 6 位基金代码即可一键拉取最新季报前 10 重仓股、实际股票仓位与官方确认净值，收盘后自动校准。" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
                                     </StackPanel>
                                 </DockPanel>
+
+                                <!-- Quick Official Import by 6-digit Fund Code -->
+                                <Border Background="{DynamicResource ElevatedBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6" Margin="0,0,0,10">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="一键拉取前10重仓与官方净值"
+                                                Command="{Binding ImportFundByCodeCommand}"
+                                                Style="{StaticResource PrimaryButtonStyle}" Padding="12,4" Margin="8,0,0,0" />
+                                        <TextBox Text="{Binding QuickImportFundCode, UpdateSourceTrigger=PropertyChanged}"
+                                                 Style="{StaticResource ModernTextBoxStyle}"
+                                                 FontFamily="{StaticResource MonoFont}"
+                                                 Tag="输入 6 位基金代码（如 016530、016531、005827）后按回车或点击右侧拉取"
+                                                 FontSize="12" Padding="7,4">
+                                            <TextBox.InputBindings>
+                                                <KeyBinding Key="Return" Command="{Binding ImportFundByCodeCommand}" />
+                                            </TextBox.InputBindings>
+                                        </TextBox>
+                                    </DockPanel>
+                                </Border>
 
                                 <ItemsControl ItemsSource="{Binding ActiveFunds}">
                                     <ItemsControl.ItemTemplate>
@@ -407,25 +425,37 @@
                                             <Border Background="{DynamicResource ElevatedBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,10">
                                                 <StackPanel>
                                                     <!-- Row 1: Fund Identity & Flags -->
-                                                    <Grid Margin="0,0,0,8">
+                                                    <Grid Margin="0,0,0,6">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto" />
                                                             <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="90" />
-                                                            <ColumnDefinition Width="80" />
+                                                            <ColumnDefinition Width="84" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="74" />
                                                             <ColumnDefinition Width="Auto" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
                                                         <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" Content="启用" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                         <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="基金名称（如 鹏华碳中和）" FontSize="12" Padding="6,4" Margin="0,0,6,0" />
-                                                        <TextBox Grid.Column="2" Text="{Binding FundCode, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="代码(可选)" FontSize="12" Padding="6,4" Margin="0,0,6,0" />
-                                                        <TextBox Grid.Column="3" Text="{Binding PositionFactorText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="系数0.92" FontSize="12" Padding="6,4" Margin="0,0,8,0" ToolTip="仓位系数，默认 0.92" />
-                                                        <CheckBox Grid.Column="4" IsChecked="{Binding ShowInMiniWindow}" Content="小窗" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                        <Button Grid.Column="5" Content="删除基金"
+                                                        <TextBox Grid.Column="2" Text="{Binding FundCode, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" FontFamily="{StaticResource MonoFont}" Tag="6位代码" FontSize="12" Padding="6,4" Margin="0,0,6,0" />
+                                                        <Button Grid.Column="3" Content="同步前10/净值"
+                                                                Command="{Binding DataContext.SyncActiveFundOfficialCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                CommandParameter="{Binding}"
+                                                                Style="{StaticResource SubtleButtonStyle}" Padding="8,4" FontSize="11" Margin="0,0,6,0"
+                                                                ToolTip="按 6 位基金代码从东方财富拉取最新季报前 10 重仓股、股票仓位与官方净值" />
+                                                        <TextBox Grid.Column="4" Text="{Binding PositionFactorText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="仓位0.92" FontSize="12" Padding="6,4" Margin="0,0,8,0" ToolTip="股票仓位系数，如 0.9491（默认 0.92）" />
+                                                        <CheckBox Grid.Column="5" IsChecked="{Binding ShowInMiniWindow}" Content="小窗" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                        <Button Grid.Column="6" Content="删除基金"
                                                                 Command="{Binding DataContext.RemoveActiveFundCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                 CommandParameter="{Binding}"
                                                                 Style="{StaticResource SubtleButtonStyle}" Padding="8,4" FontSize="11.5" />
                                                     </Grid>
+
+                                                    <TextBlock Text="{Binding OfficialSyncInfoText}"
+                                                               FontSize="11"
+                                                               Foreground="{DynamicResource AccentBrush}"
+                                                               Margin="0,0,0,6"
+                                                               Visibility="{Binding OfficialSyncInfoText, Converter={StaticResource StringToVisibility}}" />
 
                                                     <!-- Row 2: Optional Swing Anchor + 7-Day Fee Date -->
                                                     <WrapPanel Orientation="Horizontal" Margin="0,0,0,8" VerticalAlignment="Center">

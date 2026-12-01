@@ -127,3 +127,9 @@ public interface IAppLogger
     void Warn(string category, string message);
     void Error(string category, string message, Exception? ex = null);
 }
+
+public interface IFundDataService
+{
+    Task<FundOfficialProfile> FetchFundProfileAsync(string fundCode, CancellationToken cancellationToken = default);
+    Task<FundOfficialNavInfo?> FetchLatestOfficialNavAsync(string fundCode, CancellationToken cancellationToken = default);
+}

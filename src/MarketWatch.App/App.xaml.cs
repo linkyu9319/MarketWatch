@@ -75,6 +75,8 @@ public partial class App : System.Windows.Application
             var miniVm = _services.GetRequiredService<MiniWindowViewModel>();
             _reminderPresenter.AlertPresented += label => miniVm.TriggerAlertFlash(label);
             miniVm.AlertIndicatorClicked += () => _reminderPresenter.BringActivePopupsToFront();
+            miniVm.ConfigureSwingForInstrumentRequested += OpenSwingConfigDialog;
+            miniVm.ConfigureSwingForActiveFundRequested += OpenActiveFundSwingConfigDialog;
 
             var startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
             if (!startMinimized)
@@ -141,6 +143,7 @@ public partial class App : System.Windows.Application
         sc.AddSingleton<IQuoteProvider, TencentQuoteProvider>();
         sc.AddSingleton<IQuoteProvider, EastmoneyQuoteProvider>();
         sc.AddSingleton<IQuoteAggregator, QuoteAggregatorService>();
+        sc.AddSingleton<IFundDataService, EastmoneyFundDataService>();
 
         sc.AddSingleton<ThemeManager>();
         sc.AddSingleton<AppStateCoordinator>();
@@ -162,6 +165,7 @@ public partial class App : System.Windows.Application
         mainVm.TestSwingReminderRequested += TriggerTestSwingReminder;
         mainVm.AddPriceAlertForInstrumentRequested += OpenQuickPriceAlertDialog;
         mainVm.ConfigureSwingForInstrumentRequested += OpenSwingConfigDialog;
+        mainVm.ConfigureSwingForActiveFundRequested += OpenActiveFundSwingConfigDialog;
     }
 
     private void SetupTrayIcon()
@@ -345,6 +349,46 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void OpenActiveFundSwingConfigDialog(ActiveFundConfig fund)
+    {
+        if (_services is null || _coordinator is null) return;
+        var latestEstimate = _coordinator.GetActiveFundEstimates().FirstOrDefault(e => e.Fund.Id == fund.Id);
+        var dlg = new SwingConfigDialog(fund, latestEstimate) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
+        _services.GetRequiredService<ThemeManager>().ApplyToWindow(dlg);
+        if (dlg.ShowDialog() == true)
+        {
+            var anchor = dlg.ResultAnchorPrice;
+            var buyTh = dlg.ResultBuyThresholdPercent;
+            var sellTh = dlg.ResultSellThresholdPercent;
+            var addDate = dlg.ResultLastAddPositionDate;
+            var confirmedNav = dlg.ResultLastConfirmedNav;
+            var posFactor = dlg.ResultPositionFactor;
+            var navChanged = dlg.DidLastConfirmedNavChange;
+
+            _ = _coordinator.UpdateSettingsAsync(s =>
+            {
+                var target = s.ActiveFunds.FirstOrDefault(f => f.Id == fund.Id);
+                if (target is not null)
+                {
+                    target.AnchorNav = anchor;
+                    target.BuyThresholdPercent = buyTh;
+                    target.SellThresholdPercent = sellTh;
+                    target.LastAddPositionDate = addDate;
+                    target.LastConfirmedNav = confirmedNav;
+                    if (navChanged)
+                    {
+                        target.LastConfirmedNavDate = null;
+                        target.LastConfirmedChangePercent = null;
+                    }
+                    if (posFactor is >= 0.10m and <= 1.50m)
+                    {
+                        target.PositionFactor = posFactor.Value;
+                    }
+                }
+            });
+        }
+    }
+
     private void ToggleMiniWindow()
     {
         if (_coordinator is null) return;
@@ -403,6 +447,7 @@ public partial class App : System.Windows.Application
             _logger?.Info("Power", "System resumed from sleep; triggering immediate scheduler check and quote refresh.");
             _ = _coordinator?.TriggerImmediateSchedulerCheckAsync();
             _ = _coordinator?.RefreshQuotesAsync(forceResetBackoff: true);
+            _ = _coordinator?.SyncActiveFundsOfficialNavAsync(force: false);
         }
     }
 

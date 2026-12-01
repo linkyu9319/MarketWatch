@@ -21,12 +21,14 @@ public sealed class AppStateCoordinator : IDisposable
     private readonly IAutoStartService _autoStartService;
     private readonly ISessionStateProvider _sessionState;
     private readonly IAppLogger _logger;
+    private readonly IFundDataService? _fundDataService;
     private readonly ReminderScheduler _scheduler;
     private readonly PriceAlertEvaluator _priceAlertEvaluator;
 
     private readonly ConcurrentDictionary<InstrumentId, Quote> _latestQuotes = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly SemaphoreSlim _schedulerGate = new(1, 1);
+    private readonly SemaphoreSlim _fundNavSyncGate = new(1, 1);
     private readonly object _settingsLock = new();
     private readonly SemaphoreSlim _settingsSaveGate = new(1, 1);
     // After startup, scheduler ticks and history clearing share _schedulerGate.
@@ -38,6 +40,8 @@ public sealed class AppStateCoordinator : IDisposable
     private AppSettings _settings = DefaultPresets.CreateDefaultSettings();
     private CancellationTokenSource? _loopCts;
     private DateTimeOffset _nextQuotePollUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextAutoFundNavSyncUtc = DateTimeOffset.MinValue;
+    private DateOnly? _lastDaytimeFundNavSyncDate;
     private bool _started;
 
     public AppSettings Settings
@@ -67,7 +71,8 @@ public sealed class AppStateCoordinator : IDisposable
         IAlertHistoryStore historyStore,
         IAutoStartService autoStartService,
         ISessionStateProvider sessionState,
-        IAppLogger logger)
+        IAppLogger logger,
+        IFundDataService? fundDataService = null)
     {
         _clock = clock;
         _aggregator = aggregator;
@@ -77,6 +82,7 @@ public sealed class AppStateCoordinator : IDisposable
         _autoStartService = autoStartService;
         _sessionState = sessionState;
         _logger = logger;
+        _fundDataService = fundDataService;
         _scheduler = new ReminderScheduler(clock, calendar);
         _priceAlertEvaluator = new PriceAlertEvaluator();
     }
@@ -87,6 +93,7 @@ public sealed class AppStateCoordinator : IDisposable
         {
             await TriggerImmediateSchedulerCheckAsync().ConfigureAwait(false);
             await RefreshQuotesAsync(forceResetBackoff: false).ConfigureAwait(false);
+            await SyncActiveFundsOfficialNavAsync(force: false).ConfigureAwait(false);
         });
     }
 
@@ -128,6 +135,12 @@ public sealed class AppStateCoordinator : IDisposable
 
         // Loop 2: Independent quote refresh loop
         _ = Task.Run(() => RunQuoteLoopAsync(ct), ct);
+
+        // Loop 3: Independent official mutual-fund NAV post-close sync loop
+        if (_fundDataService is not null)
+        {
+            _ = Task.Run(() => RunFundNavSyncLoopAsync(ct), ct);
+        }
     }
 
     private async Task RunSchedulerLoopAsync(CancellationToken ct)
@@ -448,6 +461,291 @@ public sealed class AppStateCoordinator : IDisposable
         return funds
             .Select(f => FundSwingCalculator.CalculateActiveFundEstimate(f, _latestQuotes, today))
             .ToList();
+    }
+
+    public Task<FundOfficialProfile> FetchFundProfileAsync(string fundCode, CancellationToken cancellationToken = default)
+    {
+        if (_fundDataService is null)
+            throw new InvalidOperationException("当前环境未启用官方基金数据服务。");
+        return _fundDataService.FetchFundProfileAsync(fundCode, cancellationToken);
+    }
+
+    public async Task<ActiveFundConfig> ImportActiveFundByCodeAsync(string fundCode, CancellationToken cancellationToken = default)
+    {
+        var profile = await FetchFundProfileAsync(fundCode, cancellationToken).ConfigureAwait(false);
+        ActiveFundConfig? result = null;
+        var nowUtc = _clock.UtcNow;
+
+        await UpdateSettingsAsync(s =>
+        {
+            var existing = s.ActiveFunds.FirstOrDefault(f =>
+                string.Equals(f.FundCode.Trim(), profile.FundCode, StringComparison.OrdinalIgnoreCase));
+
+            if (existing is not null)
+            {
+                existing.Name = profile.Name;
+                existing.FundCode = profile.FundCode;
+                if (profile.StockPositionRatio.HasValue)
+                    existing.PositionFactor = profile.StockPositionRatio.Value;
+                if (profile.LatestNav.HasValue)
+                    existing.LastConfirmedNav = profile.LatestNav.Value;
+                if (profile.LatestNavDate.HasValue)
+                    existing.LastConfirmedNavDate = profile.LatestNavDate.Value;
+                if (profile.LatestChangePercent.HasValue)
+                    existing.LastConfirmedChangePercent = profile.LatestChangePercent.Value;
+                if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
+                    existing.HoldingsReportDate = profile.HoldingsReportDate;
+                existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
+                existing.LastSyncedAt = nowUtc;
+                existing.IsEnabled = true;
+                result = existing.Clone();
+            }
+            else
+            {
+                var created = new ActiveFundConfig
+                {
+                    Name = profile.Name,
+                    FundCode = profile.FundCode,
+                    PositionFactor = profile.StockPositionRatio ?? FundSwingCalculator.DefaultPositionFactor,
+                    IsEnabled = true,
+                    ShowInMiniWindow = true,
+                    LastConfirmedNav = profile.LatestNav,
+                    LastConfirmedNavDate = profile.LatestNavDate,
+                    LastConfirmedChangePercent = profile.LatestChangePercent,
+                    HoldingsReportDate = profile.HoldingsReportDate,
+                    LastSyncedAt = nowUtc,
+                    Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList()
+                };
+                s.ActiveFunds.Add(created);
+                result = created.Clone();
+            }
+        }, triggerImmediateRefresh: true).ConfigureAwait(false);
+
+        _logger.Info("FundSync", $"Imported/updated active fund {profile.Name} ({profile.FundCode}): {profile.TopHoldings.Count} holdings, ratio={profile.StockPositionRatio?.ToString("0.####") ?? "default"}, nav={profile.LatestNav?.ToString("0.0000") ?? "--"} ({profile.LatestNavDate?.ToString("yyyy-MM-dd") ?? "--"}).");
+        return result!;
+    }
+
+    public async Task<FundOfficialProfile> SyncActiveFundFullAsync(string fundId, CancellationToken cancellationToken = default)
+    {
+        ActiveFundConfig? target;
+        lock (_settingsLock)
+        {
+            target = _settings.ActiveFunds.FirstOrDefault(f => f.Id == fundId)?.Clone();
+        }
+
+        if (target is null)
+            throw new InvalidOperationException("未找到对应的主动基金配置。");
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(target.FundCode))
+            throw new InvalidOperationException($"基金「{target.Name}」未配置 6 位数字基金代码，无法自动同步官方持仓与净值。");
+
+        var profile = await FetchFundProfileAsync(target.FundCode, cancellationToken).ConfigureAwait(false);
+        var nowUtc = _clock.UtcNow;
+
+        await UpdateSettingsAsync(s =>
+        {
+            var existing = s.ActiveFunds.FirstOrDefault(f => f.Id == fundId);
+            if (existing is null)
+                return;
+
+            if (!string.IsNullOrWhiteSpace(profile.Name))
+                existing.Name = profile.Name;
+            if (profile.StockPositionRatio.HasValue)
+                existing.PositionFactor = profile.StockPositionRatio.Value;
+            if (profile.LatestNav.HasValue)
+                existing.LastConfirmedNav = profile.LatestNav.Value;
+            if (profile.LatestNavDate.HasValue)
+                existing.LastConfirmedNavDate = profile.LatestNavDate.Value;
+            if (profile.LatestChangePercent.HasValue)
+                existing.LastConfirmedChangePercent = profile.LatestChangePercent.Value;
+            if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
+                existing.HoldingsReportDate = profile.HoldingsReportDate;
+            if (profile.TopHoldings.Count > 0)
+                existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
+            existing.LastSyncedAt = nowUtc;
+        }, triggerImmediateRefresh: true).ConfigureAwait(false);
+
+        _logger.Info("FundSync", $"Full synced active fund {profile.Name} ({profile.FundCode}): {profile.TopHoldings.Count} holdings, nav={profile.LatestNav?.ToString("0.0000") ?? "--"} ({profile.LatestNavDate?.ToString("yyyy-MM-dd") ?? "--"}).");
+        return profile;
+    }
+
+    public async Task<int> SyncActiveFundsOfficialNavAsync(bool force = false, CancellationToken cancellationToken = default)
+    {
+        if (_fundDataService is null)
+            return 0;
+
+        if (!await _fundNavSyncGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            return 0;
+
+        try
+        {
+            var utcNow = _clock.UtcNow;
+            var chinaNow = ChinaTimeHelper.ToChinaTime(utcNow);
+            var today = DateOnly.FromDateTime(chinaNow.DateTime);
+
+            List<ActiveFundConfig> candidates;
+            lock (_settingsLock)
+            {
+                candidates = _settings.ActiveFunds
+                    .Where(f => f.IsEnabled && FundSwingCalculator.IsValidSixDigitFundCode(f.FundCode))
+                    .Select(f => f.Clone())
+                    .ToList();
+            }
+
+            if (candidates.Count == 0)
+                return 0;
+
+            if (!force && !ShouldAutoSyncFundNav(candidates, chinaNow, today))
+                return 0;
+
+            var fetched = new Dictionary<string, FundOfficialNavInfo>(StringComparer.Ordinal);
+            foreach (var fund in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var navInfo = await _fundDataService.FetchLatestOfficialNavAsync(fund.FundCode, cancellationToken).ConfigureAwait(false);
+                    if (navInfo is not null && navInfo.LatestNav is > 0m)
+                    {
+                        fetched[fund.Id] = navInfo;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warn("FundSync", $"Official NAV sync failed for {fund.Name} ({fund.FundCode}): {ex.Message}");
+                }
+            }
+
+            _nextAutoFundNavSyncUtc = utcNow.AddMinutes(15);
+            if (fetched.Count > 0 && chinaNow.Hour < 19)
+            {
+                _lastDaytimeFundNavSyncDate = today;
+            }
+
+            if (fetched.Count == 0)
+                return 0;
+
+            var updatedCount = 0;
+            var anyChanged = false;
+            lock (_settingsLock)
+            {
+                foreach (var existing in _settings.ActiveFunds)
+                {
+                    if (!fetched.TryGetValue(existing.Id, out var info))
+                        continue;
+
+                    var navChanged = existing.LastConfirmedNav != info.LatestNav
+                                     || existing.LastConfirmedNavDate != info.LatestNavDate
+                                     || existing.LastConfirmedChangePercent != info.LatestChangePercent;
+                    if (navChanged)
+                    {
+                        anyChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!anyChanged)
+                return 0;
+
+            await UpdateSettingsAsync(s =>
+            {
+                foreach (var existing in s.ActiveFunds)
+                {
+                    if (!fetched.TryGetValue(existing.Id, out var info))
+                        continue;
+
+                    var navChanged = existing.LastConfirmedNav != info.LatestNav
+                                     || existing.LastConfirmedNavDate != info.LatestNavDate
+                                     || existing.LastConfirmedChangePercent != info.LatestChangePercent;
+                    if (!navChanged)
+                        continue;
+
+                    existing.LastConfirmedNav = info.LatestNav;
+                    if (info.LatestNavDate.HasValue)
+                        existing.LastConfirmedNavDate = info.LatestNavDate;
+                    existing.LastConfirmedChangePercent = info.LatestChangePercent;
+                    existing.LastSyncedAt = utcNow;
+                    updatedCount++;
+                }
+            }).ConfigureAwait(false);
+
+            if (updatedCount > 0)
+            {
+                _logger.Info("FundSync", $"Updated official confirmed NAV for {updatedCount} active fund(s).");
+            }
+
+            return updatedCount;
+        }
+        finally
+        {
+            _fundNavSyncGate.Release();
+        }
+    }
+
+    private bool ShouldAutoSyncFundNav(IReadOnlyList<ActiveFundConfig> candidates, DateTimeOffset chinaNow, DateOnly today)
+    {
+        if (candidates.Any(f => !f.LastConfirmedNav.HasValue || !f.LastConfirmedNavDate.HasValue))
+            return true;
+
+        var calEval = _calendar.EvaluateFundTradingDay(today, Settings.DefaultCalendarMode);
+        if (calEval.IsTradingDay && chinaNow.Hour >= 19)
+        {
+            // Post-close official NAV release window (19:00 - 23:59): poll every 15m until today's NAV arrives
+            return candidates.Any(f => !f.LastConfirmedNavDate.HasValue || f.LastConfirmedNavDate.Value < today);
+        }
+
+        // Before 19:00 (e.g. next morning startup catching yesterday's evening NAV) or non-trading day:
+        // check once per calendar day if any fund is behind today
+        if (_lastDaytimeFundNavSyncDate != today &&
+            candidates.Any(f => !f.LastConfirmedNavDate.HasValue || f.LastConfirmedNavDate.Value < today))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task RunFundNavSyncLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await SyncActiveFundsOfficialNavAsync(force: false, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("FundSync", $"Initial official NAV sync failed: {ex.Message}");
+        }
+
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+                    break;
+
+                if (_clock.UtcNow >= _nextAutoFundNavSyncUtc)
+                {
+                    await SyncActiveFundsOfficialNavAsync(force: false, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("FundSync", $"Background official NAV sync tick failed: {ex.Message}");
+            }
+        }
     }
 
     public SwingClosingAlertEvent CreateTestSwingClosingAlertEvent()
@@ -815,6 +1113,7 @@ public sealed class AppStateCoordinator : IDisposable
         catch { }
         _refreshGate.Dispose();
         _schedulerGate.Dispose();
+        _fundNavSyncGate.Dispose();
         _settingsSaveGate.Dispose();
     }
 }

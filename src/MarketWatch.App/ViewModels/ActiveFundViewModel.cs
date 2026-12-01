@@ -25,11 +25,15 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
 
     public ActiveFundConfig Config { get; }
     public string FundId => Config.Id;
+    public bool HasValidSixDigitCode => FundSwingCalculator.IsValidSixDigitFundCode(Config.FundCode);
     public ObservableCollection<ActiveFundHoldingDisplayRow> Holdings { get; } = new();
 
     [ObservableProperty] private string _name;
     [ObservableProperty] private string _fundCode;
     [ObservableProperty] private bool _showInMiniWindow;
+    [ObservableProperty] private string _modeBadgeText = "主动估值";
+    [ObservableProperty] private string _miniModeTag = "估";
+    [ObservableProperty] private bool _isOfficialConfirmed;
     [ObservableProperty] private string _estimatedChangeText = "--";
     [ObservableProperty] private string _estimatedNavText = "";
     [ObservableProperty] private string _coverageSummaryText = "待刷新重仓股";
@@ -85,10 +89,14 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
     public void ApplyEstimate(ActiveFundEstimateResult result)
     {
         LatestResult = result;
+        IsOfficialConfirmed = result.IsOfficialNavConfirmedForLatestQuoteDay;
+        ModeBadgeText = IsOfficialConfirmed ? "官方已确认" : "主动估值";
+        MiniModeTag = IsOfficialConfirmed ? "净" : "估";
 
-        if (result.EstimatedChangePercent.HasValue)
+        var displayPct = result.EffectiveDisplayChangePercent;
+        if (displayPct.HasValue)
         {
-            var pct = result.EstimatedChangePercent.Value;
+            var pct = displayPct.Value;
             var sign = pct > 0m ? "+" : "";
             EstimatedChangeText = $"{sign}{pct:0.00}%";
         }
@@ -97,14 +105,45 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
             EstimatedChangeText = "--";
         }
 
-        EstimatedNavText = result.EstimatedNav.HasValue
-            ? $"估净 {result.EstimatedNav.Value:0.0000}"
-            : "";
+        if (IsOfficialConfirmed && result.OfficialConfirmedNav.HasValue)
+        {
+            var dateTag = result.OfficialConfirmedNavDate.HasValue
+                ? $" ({result.OfficialConfirmedNavDate.Value:MM-dd})"
+                : "";
+            var estDiffPart = result.EstimatedChangePercent.HasValue
+                ? $" · 重仓估 {(result.EstimatedChangePercent.Value > 0m ? "+" : "")}{result.EstimatedChangePercent.Value:0.00}%"
+                : "";
+            EstimatedNavText = $"官方净值 {result.OfficialConfirmedNav.Value:0.0000}{dateTag}{estDiffPart}";
+        }
+        else if (result.EstimatedNav.HasValue)
+        {
+            var prevDateTag = result.OfficialConfirmedNavDate.HasValue
+                ? $" ({result.OfficialConfirmedNavDate.Value:MM-dd})"
+                : "";
+            var prevPart = result.OfficialConfirmedNav.HasValue
+                ? $" · 昨净 {result.OfficialConfirmedNav.Value:0.0000}{prevDateTag}"
+                : "";
+            EstimatedNavText = $"估净 {result.EstimatedNav.Value:0.0000}{prevPart}";
+        }
+        else if (result.OfficialConfirmedNav.HasValue)
+        {
+            var prevDateTag = result.OfficialConfirmedNavDate.HasValue
+                ? $" ({result.OfficialConfirmedNavDate.Value:MM-dd})"
+                : "";
+            EstimatedNavText = $"确认净值 {result.OfficialConfirmedNav.Value:0.0000}{prevDateTag}";
+        }
+        else
+        {
+            EstimatedNavText = "";
+        }
 
+        var reportPart = !string.IsNullOrWhiteSpace(Config.HoldingsReportDate)
+            ? $" · {Config.HoldingsReportDate}季报"
+            : "";
         var qtPart = result.LatestQuoteTime.HasValue
             ? $" · {ChinaTimeHelper.ToChinaTime(result.LatestQuoteTime.Value):HH:mm:ss}"
             : "";
-        CoverageSummaryText = $"已统计 {result.PricedHoldingsCount}/{result.TotalHoldingsCount} 只 · 权重 {result.CoveredWeightPercent:0.00}% · 系数 {Config.PositionFactor:0.00}{qtPart}";
+        CoverageSummaryText = $"已统计 {result.PricedHoldingsCount}/{result.TotalHoldingsCount} 只 · 权重 {result.CoveredWeightPercent:0.00}% · 仓位 {Config.PositionFactor * 100m:0.##}%{reportPart}{qtPart}";
 
         AnchorBadgeText = result.Swing.BadgeText;
         HasAnchorBadge = !string.IsNullOrWhiteSpace(result.Swing.BadgeText);
@@ -127,11 +166,14 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
         HasSwingOrFeeBadges = HasAnchorBadge || HasFeeBadge;
 
         Holdings.Clear();
+        var headerLabel = IsOfficialConfirmed ? "官方确认日涨跌" : "盘中重仓推算";
         var tipLines = new List<string>
         {
-            $"{Config.Name}（{FundCode}）盘中估值推算：{EstimatedChangeText}",
+            $"{Config.Name}（{FundCode}）{headerLabel}：{EstimatedChangeText}",
             CoverageSummaryText
         };
+        if (!string.IsNullOrWhiteSpace(EstimatedNavText))
+            tipLines.Add(EstimatedNavText);
         if (!string.IsNullOrWhiteSpace(result.Swing.TooltipDetail))
             tipLines.Add(result.Swing.TooltipDetail);
         if (result.FeeStatus is not null)
@@ -164,6 +206,6 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
 
     public void RefreshColors()
     {
-        DirectionBrush = _themeManager.GetDirectionBrush(LatestResult?.EstimatedChangePercent);
+        DirectionBrush = _themeManager.GetDirectionBrush(LatestResult?.EffectiveDisplayChangePercent);
     }
 }
