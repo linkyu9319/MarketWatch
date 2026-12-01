@@ -1,0 +1,169 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using MarketWatch.App.Services;
+using MarketWatch.Core.Models;
+using MarketWatch.Core.Services;
+
+namespace MarketWatch.App.ViewModels;
+
+public sealed class ActiveFundHoldingDisplayRow
+{
+    public string Code { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string WeightText { get; init; } = "";
+    public string PriceText { get; init; } = "";
+    public string ChangePercentText { get; init; } = "";
+    public System.Windows.Media.Brush DirectionBrush { get; init; } = System.Windows.Media.Brushes.Gray;
+    public string StatusText { get; init; } = "";
+}
+
+public sealed partial class ActiveFundEstimateViewModel : ObservableObject
+{
+    private readonly ThemeManager _themeManager;
+    private readonly Action<ActiveFundEstimateViewModel, bool>? _onMiniWindowToggled;
+    private bool _suppressMiniCallback;
+
+    public ActiveFundConfig Config { get; }
+    public string FundId => Config.Id;
+    public ObservableCollection<ActiveFundHoldingDisplayRow> Holdings { get; } = new();
+
+    [ObservableProperty] private string _name;
+    [ObservableProperty] private string _fundCode;
+    [ObservableProperty] private bool _showInMiniWindow;
+    [ObservableProperty] private string _estimatedChangeText = "--";
+    [ObservableProperty] private string _estimatedNavText = "";
+    [ObservableProperty] private string _coverageSummaryText = "待刷新重仓股";
+    [ObservableProperty] private string _anchorBadgeText = "";
+    [ObservableProperty] private bool _hasAnchorBadge;
+    [ObservableProperty] private bool _isSwingBuyHit;
+    [ObservableProperty] private bool _isSwingSellHit;
+    [ObservableProperty] private string _feeBadgeText = "";
+    [ObservableProperty] private bool _hasFeeBadge;
+    [ObservableProperty] private bool _isFeeFree;
+    [ObservableProperty] private bool _hasSwingOrFeeBadges;
+    [ObservableProperty] private string _tooltipText = "";
+    [ObservableProperty] private System.Windows.Media.Brush _directionBrush;
+
+    public ActiveFundEstimateResult? LatestResult { get; private set; }
+
+    public ActiveFundEstimateViewModel(
+        ActiveFundConfig config,
+        ThemeManager themeManager,
+        Action<ActiveFundEstimateViewModel, bool>? onMiniWindowToggled = null)
+    {
+        Config = config;
+        _themeManager = themeManager;
+        _onMiniWindowToggled = onMiniWindowToggled;
+        _name = config.Name;
+        _fundCode = string.IsNullOrWhiteSpace(config.FundCode) ? "主动估值" : config.FundCode;
+        _showInMiniWindow = config.ShowInMiniWindow;
+        _directionBrush = themeManager.GetDirectionBrush(null);
+    }
+
+    partial void OnShowInMiniWindowChanged(bool value)
+    {
+        if (_suppressMiniCallback)
+            return;
+        Config.ShowInMiniWindow = value;
+        _onMiniWindowToggled?.Invoke(this, value);
+    }
+
+    public void SyncShowInMiniWindow(bool value)
+    {
+        _suppressMiniCallback = true;
+        try
+        {
+            Config.ShowInMiniWindow = value;
+            ShowInMiniWindow = value;
+        }
+        finally
+        {
+            _suppressMiniCallback = false;
+        }
+    }
+
+    public void ApplyEstimate(ActiveFundEstimateResult result)
+    {
+        LatestResult = result;
+
+        if (result.EstimatedChangePercent.HasValue)
+        {
+            var pct = result.EstimatedChangePercent.Value;
+            var sign = pct > 0m ? "+" : "";
+            EstimatedChangeText = $"{sign}{pct:0.00}%";
+        }
+        else
+        {
+            EstimatedChangeText = "--";
+        }
+
+        EstimatedNavText = result.EstimatedNav.HasValue
+            ? $"估净 {result.EstimatedNav.Value:0.0000}"
+            : "";
+
+        var qtPart = result.LatestQuoteTime.HasValue
+            ? $" · {ChinaTimeHelper.ToChinaTime(result.LatestQuoteTime.Value):HH:mm:ss}"
+            : "";
+        CoverageSummaryText = $"已统计 {result.PricedHoldingsCount}/{result.TotalHoldingsCount} 只 · 权重 {result.CoveredWeightPercent:0.00}% · 系数 {Config.PositionFactor:0.00}{qtPart}";
+
+        AnchorBadgeText = result.Swing.BadgeText;
+        HasAnchorBadge = !string.IsNullOrWhiteSpace(result.Swing.BadgeText);
+        IsSwingBuyHit = result.Swing.Signal == SwingSignalState.BuyZone;
+        IsSwingSellHit = result.Swing.Signal == SwingSignalState.SellZone;
+
+        if (result.FeeStatus is not null)
+        {
+            FeeBadgeText = result.FeeStatus.ShortBadgeText;
+            HasFeeBadge = true;
+            IsFeeFree = result.FeeStatus.IsFeeFree;
+        }
+        else
+        {
+            FeeBadgeText = "";
+            HasFeeBadge = false;
+            IsFeeFree = false;
+        }
+
+        HasSwingOrFeeBadges = HasAnchorBadge || HasFeeBadge;
+
+        Holdings.Clear();
+        var tipLines = new List<string>
+        {
+            $"{Config.Name}（{FundCode}）盘中估值推算：{EstimatedChangeText}",
+            CoverageSummaryText
+        };
+        if (!string.IsNullOrWhiteSpace(result.Swing.TooltipDetail))
+            tipLines.Add(result.Swing.TooltipDetail);
+        if (result.FeeStatus is not null)
+            tipLines.Add(result.FeeStatus.DetailText);
+
+        foreach (var h in result.HoldingBreakdown)
+        {
+            var pctStr = h.ChangePercent.HasValue
+                ? $"{(h.ChangePercent.Value > 0m ? "+" : "")}{h.ChangePercent.Value:0.00}%"
+                : "--";
+            var priceStr = h.LastPrice.HasValue ? h.LastPrice.Value.ToString("N2") : "--";
+
+            Holdings.Add(new ActiveFundHoldingDisplayRow
+            {
+                Code = h.Code,
+                Name = h.Name,
+                WeightText = $"{h.WeightPercent:0.00}%",
+                PriceText = priceStr,
+                ChangePercentText = pctStr,
+                DirectionBrush = _themeManager.GetDirectionBrush(h.ChangePercent),
+                StatusText = h.IsIncluded ? "计入" : "待刷新"
+            });
+
+            tipLines.Add($"  · {h.Code} {h.Name}（权重 {h.WeightPercent:0.00}%）：{pctStr}");
+        }
+
+        TooltipText = string.Join("\n", tipLines);
+        RefreshColors();
+    }
+
+    public void RefreshColors()
+    {
+        DirectionBrush = _themeManager.GetDirectionBrush(LatestResult?.EstimatedChangePercent);
+    }
+}

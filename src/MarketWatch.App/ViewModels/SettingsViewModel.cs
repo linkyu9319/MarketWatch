@@ -128,6 +128,160 @@ public sealed partial class EditablePriceAlertViewModel : ObservableObject
     };
 }
 
+public sealed partial class EditableWatchlistSwingViewModel : ObservableObject
+{
+    public InstrumentId Id { get; init; }
+    public string Name { get; init; } = "";
+    public string DisplayCode { get; init; } = "";
+
+    [ObservableProperty] private string _anchorPriceText = "";
+    [ObservableProperty] private string _buyThresholdText = "";
+    [ObservableProperty] private string _sellThresholdText = "";
+    [ObservableProperty] private string _lastAddDateText = "";
+    [ObservableProperty] private string _feePreviewText = "--";
+
+    partial void OnLastAddDateTextChanged(string value) => RefreshFeePreview();
+
+    public void RefreshFeePreview()
+    {
+        if (DateOnly.TryParseExact(LastAddDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+        {
+            var status = FundSwingCalculator.EvaluateSevenDayFeeFree(d, ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
+            FeePreviewText = status is null
+                ? "--"
+                : status.IsFeeFree ? $"已满7天 ({status.UnlockDate:MM-dd}起免)" : $"还剩{status.RemainingCalendarDays}天 ({status.UnlockDate:MM-dd}解锁)";
+        }
+        else
+        {
+            FeePreviewText = string.IsNullOrWhiteSpace(LastAddDateText) ? "未设" : "格式 yyyy-MM-dd";
+        }
+    }
+
+    public static EditableWatchlistSwingViewModel FromInstrument(Instrument inst)
+    {
+        var vm = new EditableWatchlistSwingViewModel
+        {
+            Id = inst.Id,
+            Name = inst.Name,
+            DisplayCode = inst.DisplayCode,
+            AnchorPriceText = inst.AnchorPrice?.ToString("0.####", CultureInfo.InvariantCulture) ?? "",
+            BuyThresholdText = inst.BuyThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
+            SellThresholdText = inst.SellThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
+            LastAddDateText = inst.LastAddPositionDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""
+        };
+        vm.RefreshFeePreview();
+        return vm;
+    }
+}
+
+public sealed partial class EditableFundHoldingViewModel : ObservableObject
+{
+    [ObservableProperty] private string _code = "";
+    [ObservableProperty] private string _name = "";
+    [ObservableProperty] private string _weightText = "";
+
+    public static EditableFundHoldingViewModel FromModel(FundHolding h) => new()
+    {
+        Code = h.Code,
+        Name = h.Name,
+        WeightText = h.WeightPercent.ToString("0.##", CultureInfo.InvariantCulture)
+    };
+}
+
+public sealed partial class EditableActiveFundViewModel : ObservableObject
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    [ObservableProperty] private string _name = "";
+    [ObservableProperty] private string _fundCode = "";
+    [ObservableProperty] private string _positionFactorText = "0.92";
+    [ObservableProperty] private bool _isEnabled = true;
+    [ObservableProperty] private bool _showInMiniWindow = true;
+    [ObservableProperty] private string _anchorNavText = "";
+    [ObservableProperty] private string _lastConfirmedNavText = "";
+    [ObservableProperty] private string _buyThresholdText = "";
+    [ObservableProperty] private string _sellThresholdText = "";
+    [ObservableProperty] private string _lastAddDateText = "";
+    [ObservableProperty] private string _feePreviewText = "未设";
+    [ObservableProperty] private string _newHoldingCode = "";
+    [ObservableProperty] private string _newHoldingName = "";
+    [ObservableProperty] private string _newHoldingWeight = "";
+
+    public ObservableCollection<EditableFundHoldingViewModel> Holdings { get; } = new();
+
+    partial void OnLastAddDateTextChanged(string value) => RefreshFeePreview();
+
+    public void RefreshFeePreview()
+    {
+        if (DateOnly.TryParseExact(LastAddDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+        {
+            var status = FundSwingCalculator.EvaluateSevenDayFeeFree(d, ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
+            FeePreviewText = status is null
+                ? "未设"
+                : status.IsFeeFree ? $"已满7天 ({status.UnlockDate:MM-dd}起免)" : $"还剩{status.RemainingCalendarDays}天 ({status.UnlockDate:MM-dd}解锁)";
+        }
+        else
+        {
+            FeePreviewText = string.IsNullOrWhiteSpace(LastAddDateText) ? "未设" : "格式 yyyy-MM-dd";
+        }
+    }
+
+    public static EditableActiveFundViewModel FromModel(ActiveFundConfig m)
+    {
+        var vm = new EditableActiveFundViewModel
+        {
+            Id = m.Id,
+            Name = m.Name,
+            FundCode = m.FundCode,
+            PositionFactorText = m.PositionFactor.ToString("0.##", CultureInfo.InvariantCulture),
+            IsEnabled = m.IsEnabled,
+            ShowInMiniWindow = m.ShowInMiniWindow,
+            AnchorNavText = m.AnchorNav?.ToString("0.####", CultureInfo.InvariantCulture) ?? "",
+            LastConfirmedNavText = m.LastConfirmedNav?.ToString("0.####", CultureInfo.InvariantCulture) ?? "",
+            BuyThresholdText = m.BuyThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
+            SellThresholdText = m.SellThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
+            LastAddDateText = m.LastAddPositionDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""
+        };
+        foreach (var h in m.Holdings)
+        {
+            vm.Holdings.Add(EditableFundHoldingViewModel.FromModel(h));
+        }
+        vm.RefreshFeePreview();
+        return vm;
+    }
+
+    [RelayCommand]
+    private void AddHolding()
+    {
+        if (string.IsNullOrWhiteSpace(NewHoldingCode))
+            return;
+        if (!decimal.TryParse(NewHoldingWeight.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) || w <= 0m)
+            return;
+
+        Holdings.Add(new EditableFundHoldingViewModel
+        {
+            Code = NewHoldingCode.Trim().ToUpperInvariant(),
+            Name = string.IsNullOrWhiteSpace(NewHoldingName) ? NewHoldingCode.Trim().ToUpperInvariant() : NewHoldingName.Trim(),
+            WeightText = w.ToString("0.##", CultureInfo.InvariantCulture)
+        });
+        NewHoldingCode = "";
+        NewHoldingName = "";
+        NewHoldingWeight = "";
+    }
+
+    [RelayCommand]
+    private void RemoveHolding(EditableFundHoldingViewModel? holding)
+    {
+        if (holding is not null)
+            Holdings.Remove(holding);
+    }
+
+    [RelayCommand]
+    private void SetAddDateToday()
+    {
+        LastAddDateText = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+}
+
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly AppStateCoordinator _coordinator;
@@ -148,6 +302,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _autoStartEnabled = false;
     [ObservableProperty] private RepeatMode _defaultCalendarMode = RepeatMode.FundTradingDays;
     [ObservableProperty] private double _miniWindowOpacity = 0.94;
+    [ObservableProperty] private bool _enableSwingClosingReminder = true;
+    [ObservableProperty] private string _swingClosingHour = "14";
+    [ObservableProperty] private string _swingClosingMinute = "40";
 
     // Calendar inputs
     [ObservableProperty] private string _newHolidayDateText = "";
@@ -168,6 +325,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public ObservableCollection<EditableReminderRuleViewModel> ReminderRules { get; } = new();
     public ObservableCollection<EditablePriceAlertViewModel> PriceAlerts { get; } = new();
+    public ObservableCollection<EditableWatchlistSwingViewModel> WatchlistSwings { get; } = new();
+    public ObservableCollection<EditableActiveFundViewModel> ActiveFunds { get; } = new();
     public ObservableCollection<Instrument> AvailableInstruments { get; } = new();
     public ObservableCollection<TargetInstrumentOption> TargetInstrumentOptions { get; } = new();
     public ObservableCollection<string> CustomHolidayDates { get; } = new();
@@ -186,6 +345,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public event Action? CloseRequested;
     public event Action<ReminderStrength>? TestReminderRequested;
+    public event Action? TestSwingReminderRequested;
     public event Action? OpenUpdatesRequested;
 
     public SettingsViewModel(
@@ -215,19 +375,28 @@ public sealed partial class SettingsViewModel : ObservableObject
         AutoStartEnabled = _autoStartService.IsEnabled();
         DefaultCalendarMode = s.DefaultCalendarMode;
         MiniWindowOpacity = s.MiniWindowOpacity;
+        EnableSwingClosingReminder = s.EnableSwingClosingReminder;
+        SwingClosingHour = s.SwingClosingReminderTime.Hour.ToString("00");
+        SwingClosingMinute = s.SwingClosingReminderTime.Minute.ToString("00");
 
         ConfigPathText = _coordinator.SettingsFilePath;
 
         AvailableInstruments.Clear();
+        WatchlistSwings.Clear();
         TargetInstrumentOptions.Clear();
         TargetInstrumentOptions.Add(new TargetInstrumentOption("", "不关联特定标的"));
         var seenOptionKeys = new HashSet<string>(StringComparer.Ordinal) { "" };
         foreach (var w in s.Watchlist)
         {
             AvailableInstruments.Add(w);
+            WatchlistSwings.Add(EditableWatchlistSwingViewModel.FromInstrument(w));
             if (seenOptionKeys.Add(w.Id.CanonicalKey))
                 TargetInstrumentOptions.Add(new TargetInstrumentOption(w.Id.CanonicalKey, $"{w.Name} ({w.DisplayCode})"));
         }
+
+        ActiveFunds.Clear();
+        foreach (var f in s.ActiveFunds)
+            ActiveFunds.Add(EditableActiveFundViewModel.FromModel(f));
         // Preserve target options for existing reminder rules even if the instrument was removed from Watchlist
         var catalog = DefaultPresets.CreateFullCatalog();
         foreach (var r in s.ReminderRules.Where(x => x.TargetInstrumentId.HasValue))
@@ -447,6 +616,55 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void TestSwingReminder() => TestSwingReminderRequested?.Invoke();
+
+    [RelayCommand]
+    private void AddActiveFund()
+    {
+        ActiveFunds.Add(new EditableActiveFundViewModel
+        {
+            Name = "",
+            FundCode = "",
+            PositionFactorText = "0.92",
+            BuyThresholdText = "-3.5",
+            SellThresholdText = "6.0",
+            IsEnabled = true,
+            ShowInMiniWindow = true
+        });
+        StatusMessage = "已新增空白主动基金，请录入基金名称与前几大重仓股代码及权重，然后保存。";
+    }
+
+    [RelayCommand]
+    private void AddPenghuaSampleFund()
+    {
+        if (ActiveFunds.Any(f => string.Equals(f.Name.Trim(), "鹏华碳中和", StringComparison.OrdinalIgnoreCase)))
+        {
+            StatusMessage = "列表中已存在“鹏华碳中和”。";
+            return;
+        }
+        ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset()));
+        StatusMessage = "已导入“鹏华碳中和”及 5 只核心重仓股示例，点击“保存并生效”即可开始实时推算。";
+    }
+
+    [RelayCommand]
+    private void RemoveActiveFund(EditableActiveFundViewModel? fund)
+    {
+        if (fund is not null)
+        {
+            ActiveFunds.Remove(fund);
+        }
+    }
+
+    [RelayCommand]
+    private void SetWatchlistAddDateToday(EditableWatchlistSwingViewModel? row)
+    {
+        if (row is not null)
+        {
+            row.LastAddDateText = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+    }
+
+    [RelayCommand]
     private async Task SaveAsync()
     {
         try
@@ -458,6 +676,117 @@ public sealed partial class SettingsViewModel : ObservableObject
                 return;
             }
 
+            var swH = int.TryParse(SwingClosingHour, out var sh) ? Math.Clamp(sh, 0, 23) : 14;
+            var swM = int.TryParse(SwingClosingMinute, out var sm) ? Math.Clamp(sm, 0, 59) : 40;
+            var swingTime = new TimeOnly(swH, swM);
+            if (swingTime >= new TimeOnly(15, 0))
+            {
+                StatusMessage = "尾盘波段提醒时间必须早于 15:00 截止时间（建议 14:40）。";
+                return;
+            }
+
+            // Validate watchlist swing edits
+            var swingById = new Dictionary<InstrumentId, (decimal? Anchor, decimal? Buy, decimal? Sell, DateOnly? AddDate)>();
+            foreach (var row in WatchlistSwings)
+            {
+                if (!TryParseOptionalDecimal(row.AnchorPriceText, out var anchor) || (anchor.HasValue && anchor.Value <= 0m))
+                {
+                    StatusMessage = $"「{row.Name}」基准点位格式无效，需大于 0 或留空。";
+                    return;
+                }
+                if (!TryParseOptionalDecimal(row.BuyThresholdText, out var buyTh) ||
+                    !TryParseOptionalDecimal(row.SellThresholdText, out var sellTh))
+                {
+                    StatusMessage = $"「{row.Name}」买卖阈值格式无效（例如买入 -3.5、卖出 6.0）。";
+                    return;
+                }
+                if (buyTh.HasValue && sellTh.HasValue && buyTh.Value >= sellTh.Value)
+                {
+                    StatusMessage = $"「{row.Name}」买入阈值必须小于卖出阈值。";
+                    return;
+                }
+                if (!TryParseOptionalDate(row.LastAddDateText, out var addDate))
+                {
+                    StatusMessage = $"「{row.Name}」最近加仓日期需为 yyyy-MM-dd 格式或留空。";
+                    return;
+                }
+                swingById[row.Id] = (anchor, buyTh, sellTh, addDate);
+            }
+
+            // Validate & build Active Funds
+            var builtFunds = new List<ActiveFundConfig>();
+            foreach (var f in ActiveFunds)
+            {
+                var fname = f.Name.Trim();
+                if (string.IsNullOrWhiteSpace(fname))
+                {
+                    StatusMessage = "请为每只主动基金填写名称（或删除空白基金）。";
+                    return;
+                }
+                if (!decimal.TryParse(f.PositionFactorText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var factor) || factor < 0.10m || factor > 1.50m)
+                {
+                    StatusMessage = $"基金「{fname}」仓位系数需在 0.10 ~ 1.50 之间（默认 0.92）。";
+                    return;
+                }
+                if (!TryParseOptionalDecimal(f.AnchorNavText, out var anchorNav) || (anchorNav.HasValue && anchorNav.Value <= 0m) ||
+                    !TryParseOptionalDecimal(f.LastConfirmedNavText, out var confirmedNav) || (confirmedNav.HasValue && confirmedNav.Value <= 0m))
+                {
+                    StatusMessage = $"基金「{fname}」基准净值或昨确认净值格式无效。";
+                    return;
+                }
+                if (!TryParseOptionalDecimal(f.BuyThresholdText, out var buyTh) ||
+                    !TryParseOptionalDecimal(f.SellThresholdText, out var sellTh))
+                {
+                    StatusMessage = $"基金「{fname}」买卖阈值格式无效。";
+                    return;
+                }
+                if (buyTh.HasValue && sellTh.HasValue && buyTh.Value >= sellTh.Value)
+                {
+                    StatusMessage = $"基金「{fname}」买入阈值必须小于卖出阈值。";
+                    return;
+                }
+                if (!TryParseOptionalDate(f.LastAddDateText, out var addDate))
+                {
+                    StatusMessage = $"基金「{fname}」最近加仓日期需为 yyyy-MM-dd 格式或留空。";
+                    return;
+                }
+
+                var holdings = new List<FundHolding>();
+                foreach (var h in f.Holdings)
+                {
+                    if (string.IsNullOrWhiteSpace(h.Code))
+                        continue;
+                    if (!decimal.TryParse(h.WeightText.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) || w <= 0m)
+                    {
+                        StatusMessage = $"基金「{fname}」重仓股 {h.Code} 的权重必须大于 0。";
+                        return;
+                    }
+                    holdings.Add(FundSwingCalculator.CreateHoldingFromCode(h.Code, h.Name, w));
+                }
+
+                if (holdings.Count == 0)
+                {
+                    StatusMessage = $"基金「{fname}」请至少添加 1 只核心重仓股及权重。";
+                    return;
+                }
+
+                builtFunds.Add(new ActiveFundConfig
+                {
+                    Id = f.Id,
+                    Name = fname,
+                    FundCode = f.FundCode.Trim(),
+                    PositionFactor = factor,
+                    IsEnabled = f.IsEnabled,
+                    ShowInMiniWindow = f.ShowInMiniWindow,
+                    AnchorNav = anchorNav,
+                    LastConfirmedNav = confirmedNav,
+                    BuyThresholdPercent = buyTh,
+                    SellThresholdPercent = sellTh,
+                    LastAddPositionDate = addDate,
+                    Holdings = holdings
+                });
+            }
+
             var holidays = CustomHolidayDates
                 .Select(x => DateOnly.ParseExact(x, "yyyy-MM-dd", CultureInfo.InvariantCulture))
                 .ToList();
@@ -466,6 +795,9 @@ public sealed partial class SettingsViewModel : ObservableObject
                 .ToList();
 
             var prevProvider = _coordinator.Settings.PrimaryProvider;
+            var needRefresh = !string.Equals(prevProvider, PrimaryProvider, StringComparison.OrdinalIgnoreCase)
+                              || builtFunds.Count != _coordinator.Settings.ActiveFunds.Count
+                              || builtFunds.Sum(f => f.Holdings.Count) != _coordinator.Settings.ActiveFunds.Sum(f => f.Holdings.Count);
 
             await _coordinator.UpdateSettingsAsync(s =>
             {
@@ -482,11 +814,24 @@ public sealed partial class SettingsViewModel : ObservableObject
                 s.AutoStartEnabled = AutoStartEnabled;
                 s.DefaultCalendarMode = DefaultCalendarMode;
                 s.MiniWindowOpacity = Math.Clamp(MiniWindowOpacity, 0.55, 1.0);
+                s.EnableSwingClosingReminder = EnableSwingClosingReminder;
+                s.SwingClosingReminderTime = swingTime;
+                foreach (var w in s.Watchlist)
+                {
+                    if (swingById.TryGetValue(w.Id, out var sw))
+                    {
+                        w.AnchorPrice = sw.Anchor;
+                        w.BuyThresholdPercent = sw.Buy;
+                        w.SellThresholdPercent = sw.Sell;
+                        w.LastAddPositionDate = sw.AddDate;
+                    }
+                }
+                s.ActiveFunds = builtFunds;
                 s.ReminderRules = builtRules;
                 s.PriceAlerts = PriceAlerts.Select(a => a.ToModel()).ToList();
                 s.CustomHolidayDates = holidays;
                 s.CustomOpenDates = openDays;
-            }, triggerImmediateRefresh: !string.Equals(prevProvider, PrimaryProvider, StringComparison.OrdinalIgnoreCase));
+            }, triggerImmediateRefresh: needRefresh);
 
             _autoStartService.SetEnabled(AutoStartEnabled);
             _themeManager.Apply(ThemeMode, ColorScheme);
@@ -498,6 +843,32 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             StatusMessage = $"保存失败：{ex.Message}";
         }
+    }
+
+    private static bool TryParseOptionalDecimal(string? text, out decimal? value)
+    {
+        value = null;
+        if (string.IsNullOrWhiteSpace(text))
+            return true;
+        if (decimal.TryParse(text.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        {
+            value = parsed;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryParseOptionalDate(string? text, out DateOnly? value)
+    {
+        value = null;
+        if (string.IsNullOrWhiteSpace(text))
+            return true;
+        if (DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+        {
+            value = parsed;
+            return true;
+        }
+        return false;
     }
 
     [RelayCommand]

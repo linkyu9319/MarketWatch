@@ -7,23 +7,29 @@ namespace MarketWatch.App.Services;
 
 /// <summary>
 /// Presents independent silent Topmost visual alert popups on the UI dispatcher,
-/// deduplicating active popups by trigger key and honoring animation/overlay/sound preferences.
+/// deduplicating active popups by trigger key, enforcing Win32 HWND_TOPMOST Z-order
+/// even while MiniFloatingWindow is visible, and notifying the mini window to pulse.
 /// </summary>
 public sealed class ReminderPresentationService
 {
     private readonly IClock _clock;
     private readonly AppStateCoordinator _coordinator;
     private readonly ThemeManager _themeManager;
+    private readonly IAppLogger _logger;
     private readonly Dictionary<string, ReminderPopupWindow> _activeWindows = new(StringComparer.Ordinal);
+
+    public event Action<string>? AlertPresented;
 
     public ReminderPresentationService(
         IClock clock,
         AppStateCoordinator coordinator,
-        ThemeManager themeManager)
+        ThemeManager themeManager,
+        IAppLogger logger)
     {
         _clock = clock;
         _coordinator = coordinator;
         _themeManager = themeManager;
+        _logger = logger;
     }
 
     public void ShowScheduledReminder(ScheduledReminderEvent ev)
@@ -32,7 +38,7 @@ public sealed class ReminderPresentationService
         {
             if (_activeWindows.TryGetValue(ev.TriggerKey, out var existing))
             {
-                existing.Topmost = true;
+                ScreenPlacementHelper.CenterAndPromoteTopmost(existing, flashTaskbar: true);
                 return;
             }
 
@@ -42,10 +48,7 @@ public sealed class ReminderPresentationService
                              (settings.EnableFullScreenOverlayForStrong || ev.Rule.AllowFullScreenOverlay);
             var useSound = settings.EnableReminderSound || ev.Rule.AllowSound;
 
-            var win = new ReminderPopupWindow(vm, useOverlay, useSound);
-            _activeWindows[ev.TriggerKey] = win;
-            win.Closed += (_, _) => _activeWindows.Remove(ev.TriggerKey);
-            win.Show();
+            ShowPopupWindow(ev.TriggerKey, vm, useOverlay, useSound, $"{ev.ScheduledTime:HH:mm} 交易提醒");
         });
     }
 
@@ -55,11 +58,52 @@ public sealed class ReminderPresentationService
         {
             var key = $"PRICE|{alert.RuleId}|{alert.TriggeredAt.ToUnixTimeSeconds()}";
             var vm = new ReminderPopupViewModel(alert, _clock, _coordinator, _themeManager);
-            var win = new ReminderPopupWindow(vm, useFullScreenOverlay: false, playSound: _coordinator.Settings.EnableReminderSound);
-            _activeWindows[key] = win;
-            win.Closed += (_, _) => _activeWindows.Remove(key);
-            win.Show();
+            ShowPopupWindow(key, vm, useOverlay: false, useSound: _coordinator.Settings.EnableReminderSound, $"价格预警 · {alert.InstrumentName}");
         });
+    }
+
+    public void ShowSwingClosingAlert(SwingClosingAlertEvent ev)
+    {
+        RunOnUi(() =>
+        {
+            if (_activeWindows.TryGetValue(ev.TriggerKey, out var existing))
+            {
+                ScreenPlacementHelper.CenterAndPromoteTopmost(existing, flashTaskbar: true);
+                return;
+            }
+
+            var vm = new ReminderPopupViewModel(ev, _clock, _coordinator, _themeManager);
+            var settings = _coordinator.Settings;
+            var label = ev.HitItems.Count > 0 ? $"尾盘触线({ev.HitItems.Count})" : "尾盘波段提醒";
+            ShowPopupWindow(ev.TriggerKey, vm, useOverlay: false, useSound: settings.EnableReminderSound, label);
+        });
+    }
+
+    public void BringActivePopupsToFront()
+    {
+        RunOnUi(() =>
+        {
+            foreach (var win in _activeWindows.Values.ToList())
+            {
+                ScreenPlacementHelper.CenterAndPromoteTopmost(win, flashTaskbar: false);
+            }
+        });
+    }
+
+    private void ShowPopupWindow(
+        string key,
+        ReminderPopupViewModel vm,
+        bool useOverlay,
+        bool useSound,
+        string miniFlashBadge)
+    {
+        var win = new ReminderPopupWindow(vm, useOverlay, useSound);
+        _activeWindows[key] = win;
+        win.Closed += (_, _) => _activeWindows.Remove(key);
+        win.Show();
+        ScreenPlacementHelper.CenterAndPromoteTopmost(win, flashTaskbar: true);
+        _logger.Info("Popup", $"Presented reminder popup '{key}' at ({win.Left:0},{win.Top:0}) size=({win.ActualWidth:0}x{win.ActualHeight:0}) visible={win.IsVisible}.");
+        AlertPresented?.Invoke(miniFlashBadge);
     }
 
     public void CloseAll()
@@ -77,7 +121,7 @@ public sealed class ReminderPresentationService
     private static void RunOnUi(Action action)
     {
         var d = System.Windows.Application.Current?.Dispatcher;
-        if (d is null || d.CheckAccess()) action();
+        if (d is null || d.CheckAccess() || d.HasShutdownStarted || d.HasShutdownFinished || !d.Thread.IsAlive) action();
         else d.BeginInvoke(action);
     }
 }

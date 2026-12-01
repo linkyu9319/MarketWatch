@@ -68,8 +68,13 @@ public partial class App : System.Windows.Application
 
             _coordinator.ReminderDue += ev => _reminderPresenter.ShowScheduledReminder(ev);
             _coordinator.PriceAlertTriggered += alert => _reminderPresenter.ShowPriceAlert(alert);
+            _coordinator.SwingClosingAlertTriggered += ev => _reminderPresenter.ShowSwingClosingAlert(ev);
             _coordinator.QuotesUpdated += resp => UpdateTraySummary(resp);
             _coordinator.SettingsUpdated += _ => UpdateTraySummary(null);
+
+            var miniVm = _services.GetRequiredService<MiniWindowViewModel>();
+            _reminderPresenter.AlertPresented += label => miniVm.TriggerAlertFlash(label);
+            miniVm.AlertIndicatorClicked += () => _reminderPresenter.BringActivePopupsToFront();
 
             var startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
             if (!startMinimized)
@@ -154,7 +159,9 @@ public partial class App : System.Windows.Application
         mainVm.OpenUpdatesRequested += OpenUpdatesDialog;
         mainVm.ToggleMiniWindowRequested += ToggleMiniWindow;
         mainVm.TestReminderRequested += TriggerTestReminder;
+        mainVm.TestSwingReminderRequested += TriggerTestSwingReminder;
         mainVm.AddPriceAlertForInstrumentRequested += OpenQuickPriceAlertDialog;
+        mainVm.ConfigureSwingForInstrumentRequested += OpenSwingConfigDialog;
     }
 
     private void SetupTrayIcon()
@@ -164,6 +171,7 @@ public partial class App : System.Windows.Application
         _trayService.ToggleMiniWindowRequested += () => Dispatcher.BeginInvoke(ToggleMiniWindow);
         _trayService.TestNormalReminderRequested += () => Dispatcher.BeginInvoke(() => TriggerTestReminder(ReminderStrength.Normal));
         _trayService.TestStrongReminderRequested += () => Dispatcher.BeginInvoke(() => TriggerTestReminder(ReminderStrength.Strong));
+        _trayService.TestSwingReminderRequested += () => Dispatcher.BeginInvoke(TriggerTestSwingReminder);
         _trayService.OpenUpdatesRequested += () => Dispatcher.BeginInvoke(OpenUpdatesDialog);
         _trayService.OpenSettingsRequested += () => Dispatcher.BeginInvoke(OpenSettingsDialog);
         _trayService.ExitRequested += () => Dispatcher.BeginInvoke(ExitApplication);
@@ -225,6 +233,14 @@ public partial class App : System.Windows.Application
         _reminderPresenter.ShowScheduledReminder(ev);
     }
 
+    private void TriggerTestSwingReminder()
+    {
+        if (_coordinator is null || _reminderPresenter is null)
+            return;
+        var ev = _coordinator.CreateTestSwingClosingAlertEvent();
+        _reminderPresenter.ShowSwingClosingAlert(ev);
+    }
+
     private void OpenSearchDialog()
     {
         if (_services is null || _coordinator is null) return;
@@ -243,6 +259,7 @@ public partial class App : System.Windows.Application
             themeManager,
             _services.GetRequiredService<IAutoStartService>());
         vm.TestReminderRequested += TriggerTestReminder;
+        vm.TestSwingReminderRequested += TriggerTestSwingReminder;
         vm.OpenUpdatesRequested += OpenUpdatesDialog;
 
         var dlg = new SettingsWindow(vm) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
@@ -299,6 +316,32 @@ public partial class App : System.Windows.Application
         {
             var rule = dlg.CreatedRule;
             _ = _coordinator.UpdateSettingsAsync(s => s.PriceAlerts.Add(rule));
+        }
+    }
+
+    private void OpenSwingConfigDialog(Instrument instrument)
+    {
+        if (_services is null || _coordinator is null) return;
+        var quote = _coordinator.GetLatestQuote(instrument.Id);
+        var dlg = new SwingConfigDialog(instrument, quote) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
+        _services.GetRequiredService<ThemeManager>().ApplyToWindow(dlg);
+        if (dlg.ShowDialog() == true)
+        {
+            var anchor = dlg.ResultAnchorPrice;
+            var buyTh = dlg.ResultBuyThresholdPercent;
+            var sellTh = dlg.ResultSellThresholdPercent;
+            var addDate = dlg.ResultLastAddPositionDate;
+            _ = _coordinator.UpdateSettingsAsync(s =>
+            {
+                var target = s.Watchlist.FirstOrDefault(w => w.Id == instrument.Id);
+                if (target is not null)
+                {
+                    target.AnchorPrice = anchor;
+                    target.BuyThresholdPercent = buyTh;
+                    target.SellThresholdPercent = sellTh;
+                    target.LastAddPositionDate = addDate;
+                }
+            });
         }
     }
 

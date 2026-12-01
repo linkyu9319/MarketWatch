@@ -74,6 +74,24 @@ public sealed class ReminderScheduler
         }
     }
 
+    public bool HasProcessedKey(string key)
+    {
+        lock (_sync)
+        {
+            return !string.IsNullOrWhiteSpace(key) && _processedTriggerKeys.Contains(key);
+        }
+    }
+
+    public bool TryMarkKeyProcessed(string key)
+    {
+        lock (_sync)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+                return false;
+            return _processedTriggerKeys.Add(key);
+        }
+    }
+
     public void ScheduleSnooze(ReminderRule rule, DateOnly businessDate, TimeSpan delay)
     {
         lock (_sync)

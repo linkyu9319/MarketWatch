@@ -99,8 +99,17 @@ public partial class ReminderPopupWindow : Window
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
         _backdropWindow?.Show();
-        ScreenPlacementHelper.CenterOnCurrentWorkArea(this);
-        Topmost = true;
+        ScreenPlacementHelper.CenterAndPromoteTopmost(this, flashTaskbar: true);
+
+        // Re-center and re-promote after SizeToContent layout pass completes
+        // so the popup always sits strictly above MiniFloatingWindow and other foreground apps.
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+        {
+            if (IsVisible)
+            {
+                ScreenPlacementHelper.CenterAndPromoteTopmost(this, flashTaskbar: false);
+            }
+        });
 
         if (_vm.EnableBreathingAnimation)
         {

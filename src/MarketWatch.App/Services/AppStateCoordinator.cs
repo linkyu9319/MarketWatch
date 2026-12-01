@@ -54,6 +54,7 @@ public sealed class AppStateCoordinator : IDisposable
     public event Action<BatchQuoteResponse>? QuotesUpdated;
     public event Action<ScheduledReminderEvent>? ReminderDue;
     public event Action<PriceAlertRecord>? PriceAlertTriggered;
+    public event Action<SwingClosingAlertEvent>? SwingClosingAlertTriggered;
     public event Action<AppSettings>? SettingsUpdated;
     public event Action? HistoryUpdated;
     public event Action<DateTimeOffset>? ClockTicked;
@@ -196,11 +197,104 @@ public sealed class AppStateCoordinator : IDisposable
                 _logger.Info("Scheduler", $"Triggering reminder popup: {ev.Rule.Name} ({ev.ScheduledTime:HH:mm}, catchUp={ev.IsCatchUp}, snooze={ev.IsSnoozedFollowUp})");
                 ReminderDue?.Invoke(ev);
             }
+
+            // Evaluate trading-day 14:40 tail-market swing threshold reminder (before 15:00 cutoff)
+            await EvaluateSwingClosingReminderLockedAsync(ct).ConfigureAwait(false);
         }
         finally
         {
             _schedulerGate.Release();
         }
+    }
+
+    private async Task EvaluateSwingClosingReminderLockedAsync(CancellationToken ct)
+    {
+        if (_sessionState.IsSessionLocked)
+            return;
+
+        AppSettings snapshot;
+        lock (_settingsLock)
+        {
+            if (!_settings.EnableSwingClosingReminder)
+                return;
+            snapshot = _settings.Clone();
+        }
+
+        var utcNow = _clock.UtcNow;
+        var chinaNow = ChinaTimeHelper.ToChinaTime(utcNow);
+        var today = DateOnly.FromDateTime(chinaNow.DateTime);
+        var nowTime = TimeOnly.FromDateTime(chinaNow.DateTime);
+        var triggerTime = snapshot.SwingClosingReminderTime;
+        var cutoffTime = new TimeOnly(15, 0);
+
+        if (nowTime < triggerTime || nowTime >= cutoffTime)
+            return;
+
+        var calEval = _calendar.EvaluateFundTradingDay(today, snapshot.DefaultCalendarMode);
+        if (!calEval.IsTradingDay)
+            return;
+
+        var triggerKey = $"SWING_CLOSE|{today:yyyy-MM-dd}|{triggerTime:HH:mm}";
+        if (_scheduler.HasProcessedKey(triggerKey))
+            return;
+
+        var hits = FundSwingCalculator.EvaluateSwingClosingHits(snapshot, _latestQuotes, today);
+        if (hits.Count == 0)
+            return;
+
+        if (!_scheduler.TryMarkKeyProcessed(triggerKey))
+            return;
+
+        var hitSummary = string.Join("；", hits.Select(h =>
+        {
+            var tag = h.Signal == SwingSignalState.BuyZone ? "买入" : "卖出";
+            var pct = h.CumulativePercent.HasValue ? $"{(h.CumulativePercent.Value > 0 ? "+" : "")}{h.CumulativePercent.Value:0.00}%" : "--";
+            var feeNote = h.FeeStatus is not null && !h.FeeStatus.IsFeeFree && h.Signal == SwingSignalState.SellZone
+                ? $"（未满7天，还剩{h.FeeStatus.RemainingCalendarDays}天）"
+                : "";
+            return $"{h.Name}[{tag} {pct}]{feeNote}";
+        }));
+
+        var rec = new ReminderTriggerRecord
+        {
+            TriggerKey = triggerKey,
+            RuleId = "swing-closing",
+            RuleName = $"尾盘波段触线提醒（{hits.Count}项）",
+            BusinessDate = today,
+            ScheduledTime = triggerTime,
+            TriggeredAt = chinaNow,
+            Status = ReminderTriggerStatus.Triggered,
+            Note = hitSummary
+        };
+
+        _pendingDedupRecords.Add(rec);
+        await TryPersistDedupRecordsAsync(ct, force: true).ConfigureAwait(false);
+        try
+        {
+            await _historyStore.AppendReminderRecordAsync(rec, ct).ConfigureAwait(false);
+            HistoryUpdated?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("History", $"Failed persisting swing closing alert record: {ex.Message}");
+        }
+
+        var calendarWarning = calEval.CoverageStatus == CalendarCoverageStatus.UnknownFallbackToWeekdays
+            ? calEval.Description
+            : null;
+
+        var swingEvt = new SwingClosingAlertEvent(
+            triggerKey,
+            today,
+            triggerTime,
+            cutoffTime,
+            IsTest: false,
+            IsAfterCutoff: false,
+            hits,
+            calendarWarning);
+
+        _logger.Info("Scheduler", $"Triggering {triggerTime:HH:mm} swing closing alert: {hitSummary}");
+        SwingClosingAlertTriggered?.Invoke(swingEvt);
     }
 
     private async Task RunQuoteLoopAsync(CancellationToken ct)
@@ -340,6 +434,71 @@ public sealed class AppStateCoordinator : IDisposable
     public void ScheduleSnooze(ReminderRule rule, DateOnly businessDate, TimeSpan delay)
     {
         _scheduler.ScheduleSnooze(rule, businessDate, delay);
+    }
+
+    public IReadOnlyList<ActiveFundEstimateResult> GetActiveFundEstimates()
+    {
+        List<ActiveFundConfig> funds;
+        lock (_settingsLock)
+        {
+            funds = _settings.ActiveFunds.Where(f => f.IsEnabled).Select(f => f.Clone()).ToList();
+        }
+
+        var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
+        return funds
+            .Select(f => FundSwingCalculator.CalculateActiveFundEstimate(f, _latestQuotes, today))
+            .ToList();
+    }
+
+    public SwingClosingAlertEvent CreateTestSwingClosingAlertEvent()
+    {
+        var chinaNow = ChinaTimeHelper.ToChinaTime(_clock.UtcNow);
+        var today = DateOnly.FromDateTime(chinaNow.DateTime);
+        var snapshot = Settings.Clone();
+        var hits = FundSwingCalculator.EvaluateSwingClosingHits(snapshot, _latestQuotes, today).ToList();
+
+        if (hits.Count == 0)
+        {
+            var sampleWatch = snapshot.Watchlist.FirstOrDefault() ?? DefaultPresets.CreateDefaultWatchlist()[0];
+            var q = GetLatestQuote(sampleWatch.Id);
+            var priceText = q?.HasPrice == true
+                ? (q.LastPrice!.Value < 10m ? q.LastPrice.Value.ToString("0.000") : q.LastPrice.Value.ToString("N2"))
+                : "3,600.00";
+            hits.Add(new SwingClosingAlertItem(
+                sampleWatch.Id.CanonicalKey,
+                sampleWatch.Name,
+                sampleWatch.DisplayCode,
+                SwingSignalState.BuyZone,
+                q?.ChangePercent ?? -1.85m,
+                -3.82m,
+                sampleWatch.BuyThresholdPercent ?? -3.5m,
+                priceText,
+                FundSwingCalculator.EvaluateSevenDayFeeFree(sampleWatch.LastAddPositionDate ?? today.AddDays(-9), today),
+                IsActiveFund: false));
+
+            var sampleFund = snapshot.ActiveFunds.FirstOrDefault() ?? FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+            hits.Add(new SwingClosingAlertItem(
+                $"FUND:{sampleFund.Id}",
+                sampleFund.Name,
+                string.IsNullOrWhiteSpace(sampleFund.FundCode) ? "主动估值" : sampleFund.FundCode,
+                SwingSignalState.SellZone,
+                2.45m,
+                6.35m,
+                sampleFund.SellThresholdPercent ?? 6.0m,
+                "估值 +2.45%",
+                FundSwingCalculator.EvaluateSevenDayFeeFree(sampleFund.LastAddPositionDate ?? today.AddDays(-4), today),
+                IsActiveFund: true));
+        }
+
+        return new SwingClosingAlertEvent(
+            $"TEST_SWING|{chinaNow.ToUnixTimeSeconds()}",
+            today,
+            snapshot.SwingClosingReminderTime,
+            new TimeOnly(15, 0),
+            IsTest: true,
+            IsAfterCutoff: TimeOnly.FromDateTime(chinaNow.DateTime) >= new TimeOnly(15, 0),
+            hits,
+            CalendarWarning: null);
     }
 
     public ScheduledReminderEvent CreateTestReminderEvent(ReminderStrength strength)
@@ -578,6 +737,18 @@ public sealed class AppStateCoordinator : IDisposable
         foreach (var w in _settings.Watchlist)
         {
             byId[w.Id] = w.Clone();
+        }
+
+        // Poll core constituent stocks for every enabled active fund intraday estimate in the same batch request
+        foreach (var fund in _settings.ActiveFunds.Where(f => f.IsEnabled))
+        {
+            foreach (var holding in fund.Holdings)
+            {
+                if (!byId.ContainsKey(holding.InstrumentId))
+                {
+                    byId[holding.InstrumentId] = holding.ToInstrument();
+                }
+            }
         }
 
         var catalog = DefaultPresets.CreateFullCatalog();

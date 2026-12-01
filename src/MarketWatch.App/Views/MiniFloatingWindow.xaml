@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="青菜盯盘 · 悬浮小窗"
         Icon="pack://application:,,,/MarketWatch;component/Assets/vegetable.png"
-        Width="305"
+        Width="336"
         SizeToContent="Height"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -19,16 +19,25 @@
 
     <Border Margin="8"
             Background="{DynamicResource CardBackgroundBrush}"
-            BorderBrush="{DynamicResource BorderStrongBrush}"
-            BorderThickness="1"
+            BorderThickness="1.2"
             CornerRadius="12"
             Padding="12,10">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsAlertFlashing}" Value="True">
+                        <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
         <Border.Effect>
             <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.38" Color="#000000" />
         </Border.Effect>
 
         <StackPanel>
-            <!-- Mini Header -->
+            <!-- Mini Header with Top Icon Flash on 14:40 Swing / Scheduled Alerts -->
             <Grid Margin="0,0,0,8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -36,18 +45,62 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Image Source="pack://application:,,,/MarketWatch;component/Assets/vegetable.png"
-                           Width="15"
-                           Height="15"
-                           Margin="0,0,6,0"
-                           RenderOptions.BitmapScalingMode="HighQuality"
-                           VerticalAlignment="Center" />
+                    <!-- Top-left vegetable icon with gentle alert pulse ring -->
+                    <Button Command="{Binding AcknowledgeAlertFlashCommand}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Padding="0"
+                            Margin="0,0,6,0"
+                            Cursor="Hand"
+                            ToolTip="点击消除提醒闪烁 / 呼出提醒窗口">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Grid Width="22" Height="22">
+                                    <Ellipse x:Name="PulseRing"
+                                             Stroke="{DynamicResource WarningBrush}"
+                                             Fill="{DynamicResource WarningSubtleBrush}"
+                                             StrokeThickness="1.8"
+                                             Opacity="0">
+                                        <Ellipse.Style>
+                                            <Style TargetType="Ellipse">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsAlertFlashing}" Value="True">
+                                                        <DataTrigger.EnterActions>
+                                                            <BeginStoryboard x:Name="FlashStoryboard">
+                                                                <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                                                    <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                                                                     From="0.18" To="1.0"
+                                                                                     Duration="0:0:0.75" />
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </DataTrigger.EnterActions>
+                                                        <DataTrigger.ExitActions>
+                                                            <StopStoryboard BeginStoryboardName="FlashStoryboard" />
+                                                        </DataTrigger.ExitActions>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Ellipse.Style>
+                                    </Ellipse>
+                                    <Image Source="pack://application:,,,/MarketWatch;component/Assets/vegetable.png"
+                                           Width="15"
+                                           Height="15"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center" />
+                                </Grid>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+
                     <TextBlock Text="{Binding BeijingTimeText}"
                                FontFamily="{StaticResource MonoFont}"
                                FontSize="12"
                                FontWeight="Bold"
-                               Foreground="{DynamicResource TextPrimaryBrush}" />
-                    <Border CornerRadius="4" Padding="6,1" Margin="8,0,0,0">
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               VerticalAlignment="Center" />
+
+                    <Border CornerRadius="4" Padding="6,1" Margin="6,0,0,0" VerticalAlignment="Center">
                         <Border.Style>
                             <Style TargetType="Border">
                                 <Setter Property="Background" Value="{DynamicResource ElevatedBackgroundBrush}" />
@@ -60,7 +113,7 @@
                         </Border.Style>
                         <TextBlock Text="{Binding CutoffShortText}"
                                    FontFamily="{StaticResource MonoFont}"
-                                   FontSize="11"
+                                   FontSize="10.5"
                                    FontWeight="SemiBold">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
@@ -91,62 +144,283 @@
                 </StackPanel>
             </Grid>
 
-            <!-- Compact Watchlist Ticker -->
-            <ScrollViewer MaxHeight="340"
+            <!-- Clickable Alert Strip when 14:40 Swing / Scheduled Alert Fires -->
+            <Button Command="{Binding AcknowledgeAlertFlashCommand}"
+                    Visibility="{Binding IsAlertFlashing, Converter={StaticResource BoolToVisibility}}"
+                    Margin="0,0,0,6"
+                    Cursor="Hand"
+                    HorizontalContentAlignment="Stretch">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{DynamicResource WarningSubtleBrush}"
+                                BorderBrush="{DynamicResource WarningBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="8,4">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="知道了" FontSize="10.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding AlertFlashText}" FontSize="11" FontWeight="Bold"
+                                           Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+
+            <!-- Scrollable Mini Watchlist + Active Fund Intraday Estimates -->
+            <ScrollViewer MaxHeight="390"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
-                          Visibility="{Binding HasCompactItems, Converter={StaticResource BoolToVisibility}}">
-                <ItemsControl ItemsSource="{Binding CompactItems}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
-                                    BorderThickness="0,1,0,0"
-                                    Padding="0,6">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="68" />
-                                    </Grid.ColumnDefinitions>
+                          Visibility="{Binding HasAnyMiniContent, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <!-- Watchlist Compact Rows with Swing Anchor & 7-Day Fee Badges -->
+                    <ItemsControl ItemsSource="{Binding CompactItems}"
+                                  Visibility="{Binding HasCompactItems, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                        BorderThickness="0,1,0,0"
+                                        Padding="0,5.5"
+                                        ToolTip="{Binding ErrorTooltip}">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="64" />
+                                            </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0"
-                                               Text="{Binding Name}"
-                                               FontSize="12"
-                                               FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextPrimaryBrush}"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding Name}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" />
 
-                                    <TextBlock Grid.Column="1"
-                                               Text="{Binding PriceText}"
-                                               FontFamily="{StaticResource MonoFont}"
-                                               FontSize="12.5"
-                                               FontWeight="Bold"
-                                               Foreground="{Binding DirectionBrush}"
-                                               Margin="8,0,0,0"
-                                               VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding PriceText}"
+                                                       FontFamily="{StaticResource MonoFont}"
+                                                       FontSize="12"
+                                                       FontWeight="Bold"
+                                                       Foreground="{Binding DirectionBrush}"
+                                                       Margin="6,0,0,0"
+                                                       VerticalAlignment="Center" />
 
-                                    <TextBlock Grid.Column="2"
-                                               Text="{Binding ChangePercentText}"
-                                               FontFamily="{StaticResource MonoFont}"
-                                               FontSize="12"
-                                               FontWeight="SemiBold"
-                                               Foreground="{Binding DirectionBrush}"
-                                               HorizontalAlignment="Right"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding ChangePercentText}"
+                                                       FontFamily="{StaticResource MonoFont}"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{Binding DirectionBrush}"
+                                                       HorizontalAlignment="Right"
+                                                       VerticalAlignment="Center" />
+                                        </Grid>
+
+                                        <!-- Compact Swing Anchor Cumulative + 7-Day Fee Badge Row -->
+                                        <StackPanel Orientation="Horizontal"
+                                                    HorizontalAlignment="Right"
+                                                    Margin="0,3,0,0"
+                                                    Visibility="{Binding HasSwingOrFeeBadges, Converter={StaticResource BoolToVisibility}}">
+                                            <!-- 7-day fee-free badge -->
+                                            <Border CornerRadius="3" Padding="5,0.5" Margin="0,0,5,0"
+                                                    Visibility="{Binding HasFeeBadge, Converter={StaticResource BoolToVisibility}}">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="{DynamicResource WarningSubtleBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsFeeFree}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource ElevatedBackgroundBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="{Binding FeeBadgeText}" FontSize="9.5" FontWeight="SemiBold">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsFeeFree}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Border>
+
+                                            <!-- Anchor cumulative badge (highlights on Buy/Sell threshold hit) -->
+                                            <Border CornerRadius="3" Padding="5,0.5"
+                                                    Visibility="{Binding HasAnchorBadge, Converter={StaticResource BoolToVisibility}}">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="{DynamicResource ElevatedBackgroundBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSwingBuyHit}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource SuccessSubtleBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding IsSwingSellHit}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource DangerSubtleBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="{Binding AnchorBadgeText}"
+                                                           FontFamily="{StaticResource MonoFont}"
+                                                           FontSize="9.5" FontWeight="SemiBold">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsSwingBuyHit}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding IsSwingSellHit}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Border>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <!-- Active Fund Intraday Estimates Section -->
+                    <StackPanel Visibility="{Binding HasActiveFunds, Converter={StaticResource BoolToVisibility}}"
+                                Margin="0,4,0,0">
+                        <Border BorderBrush="{DynamicResource BorderStrongBrush}"
+                                BorderThickness="0,1,0,0"
+                                Padding="0,5,0,2">
+                            <TextBlock Text="主动基金盘中估值"
+                                       FontSize="10"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextMutedBrush}" />
+                        </Border>
+
+                        <ItemsControl ItemsSource="{Binding ActiveFundItems}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                            BorderThickness="0,1,0,0"
+                                            Padding="0,5.5"
+                                            ToolTip="{Binding TooltipText}">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border Background="{DynamicResource AccentSubtleBrush}"
+                                                            CornerRadius="3" Padding="4,0.5" Margin="0,0,5,0"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="估" FontSize="9.5" FontWeight="Bold"
+                                                                   Foreground="{DynamicResource AccentBrush}" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Name}"
+                                                               FontSize="12"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center" />
+                                                </StackPanel>
+
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{Binding EstimatedChangeText}"
+                                                           FontFamily="{StaticResource MonoFont}"
+                                                           FontSize="12.5"
+                                                           FontWeight="Bold"
+                                                           Foreground="{Binding DirectionBrush}"
+                                                           HorizontalAlignment="Right"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+
+                                            <StackPanel Orientation="Horizontal"
+                                                        HorizontalAlignment="Right"
+                                                        Margin="0,3,0,0"
+                                                        Visibility="{Binding HasSwingOrFeeBadges, Converter={StaticResource BoolToVisibility}}">
+                                                <Border CornerRadius="3" Padding="5,0.5" Margin="0,0,5,0"
+                                                        Visibility="{Binding HasFeeBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{DynamicResource WarningSubtleBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsFeeFree}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource ElevatedBackgroundBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding FeeBadgeText}" FontSize="9.5" FontWeight="SemiBold">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsFeeFree}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+
+                                                <Border CornerRadius="3" Padding="5,0.5"
+                                                        Visibility="{Binding HasAnchorBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{DynamicResource ElevatedBackgroundBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsSwingBuyHit}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource SuccessSubtleBrush}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding IsSwingSellHit}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource DangerSubtleBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding AnchorBadgeText}"
+                                                               FontFamily="{StaticResource MonoFont}"
+                                                               FontSize="9.5" FontWeight="SemiBold">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsSwingBuyHit}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsSwingSellHit}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
             </ScrollViewer>
 
-            <!-- Empty state when user unchecked all instruments -->
+            <!-- Empty state when user unchecked all instruments and has no mini funds -->
             <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
                     BorderThickness="0,1,0,0"
                     Padding="0,10,0,2"
-                    Visibility="{Binding HasCompactItems, Converter={StaticResource InverseBoolToVisibility}}">
-                <TextBlock Text="暂未勾选小窗标的，请在主界面勾选「小窗」"
+                    Visibility="{Binding HasAnyMiniContent, Converter={StaticResource InverseBoolToVisibility}}">
+                <TextBlock Text="暂未勾选小窗标的，请在主界面勾选「小窗」或配置主动基金"
                            FontSize="11.5"
                            Foreground="{DynamicResource TextMutedBrush}"
                            HorizontalAlignment="Center"

@@ -13,6 +13,7 @@ public sealed class TrayIconService : IDisposable
     public event Action? ToggleMiniWindowRequested;
     public event Action? TestNormalReminderRequested;
     public event Action? TestStrongReminderRequested;
+    public event Action? TestSwingReminderRequested;
     public event Action? OpenUpdatesRequested;
     public event Action? OpenSettingsRequested;
     public event Action? ExitRequested;
@@ -27,6 +28,7 @@ public sealed class TrayIconService : IDisposable
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("静音测试提醒（普通）", null, (_, _) => TestNormalReminderRequested?.Invoke());
         menu.Items.Add("静音测试提醒（强提醒）", null, (_, _) => TestStrongReminderRequested?.Invoke());
+        menu.Items.Add("测试 14:40 尾盘波段提醒", null, (_, _) => TestSwingReminderRequested?.Invoke());
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("检查更新...", null, (_, _) => OpenUpdatesRequested?.Invoke());
         menu.Items.Add("设置", null, (_, _) => OpenSettingsRequested?.Invoke());

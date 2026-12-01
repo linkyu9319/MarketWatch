@@ -23,8 +23,11 @@ public sealed class AppSettings
     public double? MiniWindowLeft { get; set; }
     public double? MiniWindowTop { get; set; }
     public double MiniWindowOpacity { get; set; } = 0.94;
+    public bool EnableSwingClosingReminder { get; set; } = true;
+    public TimeOnly SwingClosingReminderTime { get; set; } = new(14, 40);
 
     public List<Instrument> Watchlist { get; set; } = new();
+    public List<ActiveFundConfig> ActiveFunds { get; set; } = new();
     public List<ReminderRule> ReminderRules { get; set; } = new();
     public List<PriceAlertRule> PriceAlerts { get; set; } = new();
     public List<DateOnly> CustomHolidayDates { get; set; } = new();
@@ -38,7 +41,16 @@ public sealed class AppSettings
         WindowHeight = Math.Clamp(WindowHeight, 440, 1400);
         if (string.IsNullOrWhiteSpace(PrimaryProvider))
             PrimaryProvider = "Eastmoney";
+        if (SwingClosingReminderTime >= new TimeOnly(15, 0))
+            SwingClosingReminderTime = new TimeOnly(14, 40);
         Watchlist ??= new();
+        ActiveFunds ??= new();
+        foreach (var fund in ActiveFunds)
+        {
+            fund.PositionFactor = Math.Clamp(fund.PositionFactor <= 0m ? 0.92m : fund.PositionFactor, 0.10m, 1.50m);
+            fund.Holdings ??= new();
+            fund.Holdings.RemoveAll(h => h.WeightPercent <= 0m || string.IsNullOrWhiteSpace(h.InstrumentId.Code));
+        }
         ReminderRules ??= new();
         PriceAlerts ??= new();
         CustomHolidayDates ??= new();
@@ -67,7 +79,10 @@ public sealed class AppSettings
         MiniWindowLeft = MiniWindowLeft,
         MiniWindowTop = MiniWindowTop,
         MiniWindowOpacity = MiniWindowOpacity,
+        EnableSwingClosingReminder = EnableSwingClosingReminder,
+        SwingClosingReminderTime = SwingClosingReminderTime,
         Watchlist = Watchlist.Select(w => w.Clone()).ToList(),
+        ActiveFunds = ActiveFunds.Select(f => f.Clone()).ToList(),
         ReminderRules = ReminderRules.Select(r => r.Clone()).ToList(),
         PriceAlerts = PriceAlerts.Select(a => a.Clone()).ToList(),
         CustomHolidayDates = new List<DateOnly>(CustomHolidayDates),

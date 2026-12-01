@@ -15,7 +15,8 @@ public enum WatchlistGroupTab
     HK,
     CN,
     US,
-    MiniWindow
+    MiniWindow,
+    ActiveFunds
 }
 
 public sealed partial class MainViewModel : ObservableObject
@@ -28,6 +29,7 @@ public sealed partial class MainViewModel : ObservableObject
     private DateOnly _calendarNoticeDismissedDate;
 
     public ObservableCollection<WatchlistItemViewModel> WatchlistItems { get; } = new();
+    public ObservableCollection<ActiveFundEstimateViewModel> ActiveFundItems { get; } = new();
     public IntradayChartViewModel IntradayChart { get; }
 
     [ObservableProperty] private WatchlistGroupTab _selectedGroupTab = WatchlistGroupTab.All;
@@ -36,11 +38,14 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isCnTabSelected;
     [ObservableProperty] private bool _isUsTabSelected;
     [ObservableProperty] private bool _isMiniTabSelected;
+    [ObservableProperty] private bool _isActiveFundsTabSelected;
     [ObservableProperty] private string _allTabLabel = "全部 (0)";
     [ObservableProperty] private string _hkTabLabel = "港股 (0)";
     [ObservableProperty] private string _cnTabLabel = "沪深 (0)";
     [ObservableProperty] private string _usTabLabel = "美股 (0)";
     [ObservableProperty] private string _miniTabLabel = "小窗 (0)";
+    [ObservableProperty] private string _fundsTabLabel = "基金估值 (0)";
+    [ObservableProperty] private bool _hasActiveFunds;
     [ObservableProperty] private bool _isCurrentGroupEmpty;
     [ObservableProperty] private string _emptyGroupHint = "";
 
@@ -64,7 +69,9 @@ public sealed partial class MainViewModel : ObservableObject
     public event Action? OpenUpdatesRequested;
     public event Action? ToggleMiniWindowRequested;
     public event Action<ReminderStrength>? TestReminderRequested;
+    public event Action? TestSwingReminderRequested;
     public event Action<Instrument>? AddPriceAlertForInstrumentRequested;
+    public event Action<Instrument>? ConfigureSwingForInstrumentRequested;
     public event Action? ColumnSortClearRequested;
 
     public Task LastPendingMiniToggleTask { get; private set; } = Task.CompletedTask;
@@ -125,6 +132,7 @@ public sealed partial class MainViewModel : ObservableObject
 
             var existingQuotes = _coordinator.GetAllLatestQuotes();
             var prevSelectedId = SelectedItem?.Id;
+            var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
 
             _allWatchlistItems.Clear();
             foreach (var inst in settings.Watchlist)
@@ -134,8 +142,21 @@ public sealed partial class MainViewModel : ObservableObject
                 {
                     vm.ApplyQuote(q);
                 }
+                else
+                {
+                    vm.RefreshSwingAndFeeBadges(today);
+                }
                 _allWatchlistItems.Add(vm);
             }
+
+            ActiveFundItems.Clear();
+            foreach (var fund in settings.ActiveFunds.Where(f => f.IsEnabled))
+            {
+                var fvm = new ActiveFundEstimateViewModel(fund.Clone(), _themeManager, HandleActiveFundMiniToggled);
+                fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fund, existingQuotes, today));
+                ActiveFundItems.Add(fvm);
+            }
+            HasActiveFunds = ActiveFundItems.Count > 0;
 
             RefreshGroupTabLabels();
             ApplyGroupFilter(prevSelectedId);
@@ -152,12 +173,14 @@ public sealed partial class MainViewModel : ObservableObject
         var cn = _allWatchlistItems.Count(x => x.Id.Market == Market.CN);
         var us = _allWatchlistItems.Count(x => x.Id.Market == Market.US);
         var mini = _allWatchlistItems.Count(x => x.ShowInMiniWindow);
+        var funds = ActiveFundItems.Count;
 
         AllTabLabel = $"全部 ({total})";
         HkTabLabel = $"港股 ({hk})";
         CnTabLabel = $"沪深 ({cn})";
         UsTabLabel = $"美股 ({us})";
         MiniTabLabel = $"小窗 ({mini})";
+        FundsTabLabel = $"基金估值 ({funds})";
     }
 
     private void ApplyGroupFilter(InstrumentId? preserveSelectionId = null)
@@ -214,6 +237,34 @@ public sealed partial class MainViewModel : ObservableObject
         LastPendingMiniToggleTask = PersistMiniWindowToggleAsync(item.Id, showInMini);
     }
 
+    private void HandleActiveFundMiniToggled(ActiveFundEstimateViewModel fundVm, bool showInMini)
+    {
+        _ = PersistActiveFundMiniToggleAsync(fundVm.FundId, showInMini);
+    }
+
+    private async Task PersistActiveFundMiniToggleAsync(string fundId, bool showInMini)
+    {
+        try
+        {
+            await _coordinator.UpdateSettingsAsync(s =>
+            {
+                var existing = s.ActiveFunds.FirstOrDefault(f => f.Id == fundId);
+                if (existing is not null)
+                {
+                    existing.ShowInMiniWindow = showInMini;
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            RunOnUi(() =>
+            {
+                SyncFromSettings(_coordinator.Settings);
+                BannerMessage = $"保存基金小窗设置失败，已恢复原状态：{ex.Message}";
+            });
+        }
+    }
+
     private async Task PersistMiniWindowToggleAsync(InstrumentId id, bool showInMini)
     {
         try
@@ -242,11 +293,21 @@ public sealed partial class MainViewModel : ObservableObject
         RunOnUi(() =>
         {
             IsRefreshing = false;
+            var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
             foreach (var item in _allWatchlistItems)
             {
                 if (response.Quotes.TryGetValue(item.Id, out var quote))
                 {
                     item.ApplyQuote(quote);
+                }
+            }
+
+            if (ActiveFundItems.Count > 0)
+            {
+                var allLatest = _coordinator.GetAllLatestQuotes();
+                foreach (var fvm in ActiveFundItems)
+                {
+                    fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fvm.Config, allLatest, today));
                 }
             }
 
@@ -285,6 +346,10 @@ public sealed partial class MainViewModel : ObservableObject
             foreach (var item in _allWatchlistItems)
             {
                 item.RefreshColors();
+            }
+            foreach (var fvm in ActiveFundItems)
+            {
+                fvm.RefreshColors();
             }
         });
     }
@@ -405,6 +470,28 @@ public sealed partial class MainViewModel : ObservableObject
     private void TestStrongReminder() => TestReminderRequested?.Invoke(ReminderStrength.Strong);
 
     [RelayCommand]
+    private void TestSwingReminder() => TestSwingReminderRequested?.Invoke();
+
+    [RelayCommand]
+    private async Task AddPenghuaSampleFundAsync()
+    {
+        try
+        {
+            await _coordinator.UpdateSettingsAsync(s =>
+            {
+                if (s.ActiveFunds.All(f => !string.Equals(f.Name, "鹏华碳中和", StringComparison.OrdinalIgnoreCase)))
+                {
+                    s.ActiveFunds.Add(FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset());
+                }
+            }, triggerImmediateRefresh: true);
+        }
+        catch (Exception ex)
+        {
+            RunOnUi(() => BannerMessage = $"添加示例基金失败：{ex.Message}");
+        }
+    }
+
+    [RelayCommand]
     private void InspectIntraday(WatchlistItemViewModel? item)
     {
         var target = item ?? SelectedItem;
@@ -453,6 +540,7 @@ public sealed partial class MainViewModel : ObservableObject
             "CN" => WatchlistGroupTab.CN,
             "US" => WatchlistGroupTab.US,
             "MINI" or "MINIWINDOW" => WatchlistGroupTab.MiniWindow,
+            "FUNDS" or "ACTIVEFUNDS" => WatchlistGroupTab.ActiveFunds,
             _ => WatchlistGroupTab.All
         };
 
@@ -462,6 +550,12 @@ public sealed partial class MainViewModel : ObservableObject
         IsCnTabSelected = next == WatchlistGroupTab.CN;
         IsUsTabSelected = next == WatchlistGroupTab.US;
         IsMiniTabSelected = next == WatchlistGroupTab.MiniWindow;
+        IsActiveFundsTabSelected = next == WatchlistGroupTab.ActiveFunds;
+        if (IsActiveFundsTabSelected && IsIntradayDrawerOpen)
+        {
+            IsIntradayDrawerOpen = false;
+            IntradayChart.Clear();
+        }
         ApplyGroupFilter();
     }
 
@@ -553,6 +647,15 @@ public sealed partial class MainViewModel : ObservableObject
         if (item is not null)
         {
             AddPriceAlertForInstrumentRequested?.Invoke(item.Instrument);
+        }
+    }
+
+    [RelayCommand]
+    private void ConfigureSwingForItem(WatchlistItemViewModel? item)
+    {
+        if (item is not null)
+        {
+            ConfigureSwingForInstrumentRequested?.Invoke(item.Instrument);
         }
     }
 

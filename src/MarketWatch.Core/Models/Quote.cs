@@ -20,6 +20,26 @@ public sealed class Instrument
     /// </summary>
     public bool ShowInMiniWindow { get; set; } = true;
 
+    /// <summary>
+    /// Optional swing anchor price/NAV (last buy/sell reference level) for cumulative change tracking.
+    /// </summary>
+    public decimal? AnchorPrice { get; set; }
+
+    /// <summary>
+    /// Optional buy target threshold in percent (e.g., -3.5 means trigger buy highlight at <= -3.5%).
+    /// </summary>
+    public decimal? BuyThresholdPercent { get; set; }
+
+    /// <summary>
+    /// Optional sell target threshold in percent (e.g., 6.0 means trigger sell highlight at >= +6.0%).
+    /// </summary>
+    public decimal? SellThresholdPercent { get; set; }
+
+    /// <summary>
+    /// Optional most recent add-position date for Class-C 7-calendar-day fee-free redemption calculation.
+    /// </summary>
+    public DateOnly? LastAddPositionDate { get; set; }
+
     public Instrument Clone() => new()
     {
         Id = Id,
@@ -28,7 +48,11 @@ public sealed class Instrument
         Currency = Currency,
         TencentCodeHint = TencentCodeHint,
         EastmoneySecIdHint = EastmoneySecIdHint,
-        ShowInMiniWindow = ShowInMiniWindow
+        ShowInMiniWindow = ShowInMiniWindow,
+        AnchorPrice = AnchorPrice,
+        BuyThresholdPercent = BuyThresholdPercent,
+        SellThresholdPercent = SellThresholdPercent,
+        LastAddPositionDate = LastAddPositionDate
     };
 }
 

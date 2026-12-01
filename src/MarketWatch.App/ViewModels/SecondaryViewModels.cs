@@ -74,12 +74,19 @@ public sealed partial class MiniWindowViewModel : ObservableObject
     private readonly ThemeManager _themeManager;
 
     public ObservableCollection<WatchlistItemViewModel> CompactItems { get; } = new();
+    public ObservableCollection<ActiveFundEstimateViewModel> ActiveFundItems { get; } = new();
 
     [ObservableProperty] private string _beijingTimeText = "--:--:--";
     [ObservableProperty] private string _cutoffShortText = "距15:00 --:--";
     [ObservableProperty] private bool _isUrgent;
     [ObservableProperty] private double _windowOpacity = 0.94;
     [ObservableProperty] private bool _hasCompactItems;
+    [ObservableProperty] private bool _hasActiveFunds;
+    [ObservableProperty] private bool _hasAnyMiniContent;
+    [ObservableProperty] private bool _isAlertFlashing;
+    [ObservableProperty] private string _alertFlashText = "";
+
+    public event Action? AlertIndicatorClicked;
 
     public MiniWindowViewModel(AppStateCoordinator coordinator, IClock clock, ThemeManager themeManager)
     {
@@ -96,21 +103,52 @@ public sealed partial class MiniWindowViewModel : ObservableObject
         UpdateClock(_clock.UtcNow);
     }
 
+    public void TriggerAlertFlash(string label)
+    {
+        RunOnUi(() =>
+        {
+            AlertFlashText = string.IsNullOrWhiteSpace(label) ? "尾盘提醒" : label;
+            IsAlertFlashing = true;
+        });
+    }
+
+    [RelayCommand]
+    private void AcknowledgeAlertFlash()
+    {
+        IsAlertFlashing = false;
+        AlertFlashText = "";
+        AlertIndicatorClicked?.Invoke();
+    }
+
     private void Sync(AppSettings settings)
     {
         RunOnUi(() =>
         {
             WindowOpacity = settings.MiniWindowOpacity;
             var latest = _coordinator.GetAllLatestQuotes();
+            var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
+
             CompactItems.Clear();
             foreach (var inst in settings.Watchlist.Where(w => w.ShowInMiniWindow))
             {
-                var vm = new WatchlistItemViewModel(inst, _themeManager);
+                var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager);
                 if (latest.TryGetValue(inst.Id, out var q))
                     vm.ApplyQuote(q);
+                else
+                    vm.RefreshSwingAndFeeBadges(today);
                 CompactItems.Add(vm);
             }
             HasCompactItems = CompactItems.Count > 0;
+
+            ActiveFundItems.Clear();
+            foreach (var fund in settings.ActiveFunds.Where(f => f.IsEnabled && f.ShowInMiniWindow))
+            {
+                var fvm = new ActiveFundEstimateViewModel(fund.Clone(), _themeManager);
+                fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fund, latest, today));
+                ActiveFundItems.Add(fvm);
+            }
+            HasActiveFunds = ActiveFundItems.Count > 0;
+            HasAnyMiniContent = HasCompactItems || HasActiveFunds;
         });
     }
 
@@ -118,17 +156,31 @@ public sealed partial class MiniWindowViewModel : ObservableObject
     {
         RunOnUi(() =>
         {
+            var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
             foreach (var item in CompactItems)
             {
                 if (resp.Quotes.TryGetValue(item.Id, out var q))
                     item.ApplyQuote(q);
+            }
+
+            if (ActiveFundItems.Count > 0)
+            {
+                var allLatest = _coordinator.GetAllLatestQuotes();
+                foreach (var fvm in ActiveFundItems)
+                {
+                    fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fvm.Config, allLatest, today));
+                }
             }
         });
     }
 
     private void OnSettingsUpdated(AppSettings s) => Sync(s);
     private void OnClockTicked(DateTimeOffset utcNow) => RunOnUi(() => UpdateClock(utcNow));
-    private void OnThemeChanged() => RunOnUi(() => { foreach (var i in CompactItems) i.RefreshColors(); });
+    private void OnThemeChanged() => RunOnUi(() =>
+    {
+        foreach (var i in CompactItems) i.RefreshColors();
+        foreach (var f in ActiveFundItems) f.RefreshColors();
+    });
 
     private void UpdateClock(DateTimeOffset utcNow)
     {

@@ -1,0 +1,76 @@
+<Window x:Class="MarketWatch.App.Views.SwingConfigDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="设置波段锚点与 7 天持有期"
+        Icon="pack://application:,,,/MarketWatch;component/Assets/vegetable.png"
+        Width="440"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        Background="{DynamicResource AppBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="{StaticResource PrimaryFont}"
+        WindowStartupLocation="CenterOwner">
+
+    <StackPanel Margin="18">
+        <TextBlock x:Name="TargetText" FontSize="15" FontWeight="Bold" Margin="0,0,0,4" />
+        <TextBlock x:Name="CurrentPriceHintText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,14" />
+
+        <TextBlock Text="上次买卖基准点位 / 净值（留空则不显示距锚点涨跌幅）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="AnchorPriceBox" Style="{StaticResource ModernTextBoxStyle}" Tag="例如 3600.00 或 1.2560" TextChanged="OnInputChanged" />
+            <Button Grid.Column="1" x:Name="UseCurrentPriceBtn" Content="填入当前价" Click="OnUseCurrentPriceClick"
+                    Style="{StaticResource SubtleButtonStyle}" Margin="8,0,0,0" Padding="10,5" />
+        </Grid>
+
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="目标买入阈值（%，如 -3.5）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                <TextBox x:Name="BuyThresholdBox" Style="{StaticResource ModernTextBoxStyle}" Tag="-3.5" TextChanged="OnInputChanged" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="目标卖出阈值（%，如 6.0）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                <TextBox x:Name="SellThresholdBox" Style="{StaticResource ModernTextBoxStyle}" Tag="6.0" TextChanged="OnInputChanged" />
+            </StackPanel>
+        </Grid>
+
+        <TextBlock Text="最近一次加仓日期（C 类满 7 个自然日免 1.5% 赎回费，格式 yyyy-MM-dd）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+        <Grid Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="LastAddDateBox" Style="{StaticResource ModernTextBoxStyle}" Tag="yyyy-MM-dd（可选）" TextChanged="OnInputChanged" />
+            <Button Grid.Column="1" Content="今天" Click="OnSetTodayClick" Style="{StaticResource SubtleButtonStyle}" Margin="6,0,0,0" Padding="10,5" />
+            <Button Grid.Column="2" Content="清空" Click="OnClearDateClick" Style="{StaticResource SubtleButtonStyle}" Margin="6,0,0,0" Padding="10,5" />
+        </Grid>
+
+        <Border Background="{DynamicResource ElevatedBackgroundBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="10,8"
+                Margin="0,0,0,12">
+            <TextBlock x:Name="PreviewText" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+        </Border>
+
+        <TextBlock x:Name="ErrorText" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,0,0,10" Visibility="Collapsed" TextWrapping="Wrap" />
+
+        <DockPanel>
+            <Button Content="清除波段设置" Click="OnResetAllClick" Style="{StaticResource SubtleButtonStyle}" Padding="10,6" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="取消" Click="OnCancelClick" Style="{StaticResource SubtleButtonStyle}" Padding="16,6" Margin="0,0,8,0" />
+                <Button Content="保存" Click="OnConfirmClick" Style="{StaticResource PrimaryButtonStyle}" Padding="18,6" />
+            </StackPanel>
+        </DockPanel>
+    </StackPanel>
+</Window>

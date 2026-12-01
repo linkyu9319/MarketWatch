@@ -29,6 +29,18 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
     [ObservableProperty] private bool _isStaleOrError;
     [ObservableProperty] private System.Windows.Media.Brush _directionBrush;
 
+    // Swing anchor cumulative badge & Class-C 7-day fee-free badge
+    [ObservableProperty] private string _anchorBadgeText = "";
+    [ObservableProperty] private bool _hasAnchorBadge;
+    [ObservableProperty] private SwingSignalState _swingSignal = SwingSignalState.None;
+    [ObservableProperty] private bool _isSwingBuyHit;
+    [ObservableProperty] private bool _isSwingSellHit;
+    [ObservableProperty] private string _feeBadgeText = "";
+    [ObservableProperty] private bool _hasFeeBadge;
+    [ObservableProperty] private bool _isFeeFree;
+    [ObservableProperty] private bool _hasSwingOrFeeBadges;
+    [ObservableProperty] private string? _swingTooltip;
+
     public decimal? SortPrice => LatestQuote?.LastPrice;
     public decimal? SortChangePercent => LatestQuote?.ChangePercent;
     public Quote? LatestQuote { get; private set; }
@@ -52,6 +64,7 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
             _ => ""
         };
         _directionBrush = themeManager.GetDirectionBrush(null);
+        RefreshSwingAndFeeBadges();
     }
 
     partial void OnShowInMiniWindowChanged(bool value)
@@ -161,11 +174,61 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
 
         SourceAndDelayText = $"{sourceName}·{delayLabel}";
         IsStaleOrError = quote.DelayStatus == DelayStatus.Stale || !string.IsNullOrWhiteSpace(quote.Error);
-        ErrorTooltip = !string.IsNullOrWhiteSpace(quote.Error)
+        RefreshSwingAndFeeBadges();
+
+        var baseTip = !string.IsNullOrWhiteSpace(quote.Error)
             ? $"{quote.Error}（接收时间：{ChinaTimeHelper.ToChinaTime(quote.ReceivedAt):HH:mm:ss}）"
             : $"来源：{sourceName} | 状态：{delayLabel} | 昨收：{quote.PreviousClose?.ToString("N2") ?? "--"} | 开盘：{quote.Open?.ToString("N2") ?? "--"} | 高/低：{quote.High?.ToString("N2") ?? "--"}/{quote.Low?.ToString("N2") ?? "--"}";
+        ErrorTooltip = string.IsNullOrWhiteSpace(SwingTooltip) ? baseTip : $"{baseTip}\n{SwingTooltip}";
 
         RefreshColors();
+    }
+
+    public void RefreshSwingAndFeeBadges(DateOnly? todayChinaOverride = null)
+    {
+        var today = todayChinaOverride ?? ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow);
+        var price = LatestQuote is not null && LatestQuote.HasPrice && LatestQuote.DelayStatus != DelayStatus.Stale
+            ? LatestQuote.LastPrice
+            : null;
+
+        var eval = FundSwingCalculator.EvaluatePriceSwing(
+            price,
+            Instrument.AnchorPrice,
+            Instrument.BuyThresholdPercent,
+            Instrument.SellThresholdPercent);
+
+        AnchorBadgeText = eval.BadgeText;
+        HasAnchorBadge = !string.IsNullOrWhiteSpace(eval.BadgeText);
+        SwingSignal = eval.Signal;
+        IsSwingBuyHit = eval.Signal == SwingSignalState.BuyZone;
+        IsSwingSellHit = eval.Signal == SwingSignalState.SellZone;
+
+        var fee = FundSwingCalculator.EvaluateSevenDayFeeFree(Instrument.LastAddPositionDate, today);
+        if (fee is not null)
+        {
+            FeeBadgeText = fee.ShortBadgeText;
+            HasFeeBadge = true;
+            IsFeeFree = fee.IsFeeFree;
+        }
+        else
+        {
+            FeeBadgeText = "";
+            HasFeeBadge = false;
+            IsFeeFree = false;
+        }
+
+        HasSwingOrFeeBadges = HasAnchorBadge || HasFeeBadge;
+
+        var tipParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(eval.TooltipDetail))
+            tipParts.Add(eval.TooltipDetail);
+        if (fee is not null)
+            tipParts.Add(fee.DetailText);
+        SwingTooltip = tipParts.Count > 0 ? string.Join("\n", tipParts) : null;
+        if (LatestQuote is null && !string.IsNullOrWhiteSpace(SwingTooltip))
+        {
+            ErrorTooltip = SwingTooltip;
+        }
     }
 
     public void RefreshColors()

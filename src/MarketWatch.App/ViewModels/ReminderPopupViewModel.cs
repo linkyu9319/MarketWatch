@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -8,6 +9,20 @@ using MarketWatch.Core.Services;
 
 namespace MarketWatch.App.ViewModels;
 
+public sealed class SwingHitDisplayRow
+{
+    public string Name { get; init; } = "";
+    public string CodeOrTag { get; init; } = "";
+    public string SignalBadgeText { get; init; } = "";
+    public bool IsBuySignal { get; init; }
+    public string PriceOrEstimateText { get; init; } = "";
+    public string CumulativeText { get; init; } = "";
+    public string FeeBadgeText { get; init; } = "";
+    public bool HasFeeBadge => !string.IsNullOrWhiteSpace(FeeBadgeText);
+    public bool IsFeeWarning { get; init; }
+    public string FeeDetailTooltip { get; init; } = "";
+}
+
 public sealed partial class ReminderPopupViewModel : ObservableObject
 {
     private readonly IClock _clock;
@@ -16,7 +31,11 @@ public sealed partial class ReminderPopupViewModel : ObservableObject
 
     public ScheduledReminderEvent? ReminderEvent { get; }
     public PriceAlertRecord? PriceAlert { get; }
+    public SwingClosingAlertEvent? SwingEvent { get; }
 
+    public ObservableCollection<SwingHitDisplayRow> SwingHitRows { get; } = new();
+
+    [ObservableProperty] private bool _isSwingAlertMode;
     [ObservableProperty] private string _title = "恒生科技基金交易提醒";
     [ObservableProperty] private string _badgeText = "交易截止提醒";
     [ObservableProperty] private string _instrumentTitle = "恒生科技指数 (HSTECH)";
@@ -105,10 +124,89 @@ public sealed partial class ReminderPopupViewModel : ObservableObject
         UpdateLiveState();
     }
 
+    public ReminderPopupViewModel(
+        SwingClosingAlertEvent swingEvent,
+        IClock clock,
+        AppStateCoordinator coordinator,
+        ThemeManager themeManager)
+    {
+        SwingEvent = swingEvent;
+        _clock = clock;
+        _coordinator = coordinator;
+        _themeManager = themeManager;
+        _changeBrush = themeManager.GetDirectionBrush(null);
+
+        IsSwingAlertMode = true;
+        IsStrong = false;
+        EnableBreathingAnimation = coordinator.Settings.EnableAnimations;
+        CanSnooze = false;
+
+        BadgeText = swingEvent.IsTest
+            ? $"尾盘波段触线测试 ({swingEvent.TriggerTime:HH:mm})"
+            : $"尾盘波段买卖线提醒 ({swingEvent.TriggerTime:HH:mm})";
+        Title = $"有 {swingEvent.HitItems.Count} 项标的触及波段阈值";
+        DisclaimerText = "提示：15:00 为常见场外基金申赎截止时间；主动基金估值基于重仓股权重推算，C 类 7 天免赎费按自然日估算，请以基金销售平台确认份额为准。";
+
+        if (!string.IsNullOrWhiteSpace(swingEvent.CalendarWarning))
+        {
+            ExtraNoticeText = $"日历提醒：{swingEvent.CalendarWarning}";
+        }
+
+        foreach (var hit in swingEvent.HitItems)
+        {
+            var isBuy = hit.Signal == SwingSignalState.BuyZone;
+            var cumStr = hit.CumulativePercent.HasValue
+                ? $"{(hit.CumulativePercent.Value > 0 ? "+" : "")}{hit.CumulativePercent.Value:0.00}%"
+                : "--";
+            var thStr = hit.TriggeredThresholdPercent.HasValue
+                ? $"（阈值 {hit.TriggeredThresholdPercent.Value:+0.##;-0.##;0}%）"
+                : "";
+            var feeBadge = hit.FeeStatus is null
+                ? ""
+                : hit.FeeStatus.IsFeeFree
+                    ? "已满7天免赎费"
+                    : (!isBuy ? $"未满7天·还剩{hit.FeeStatus.RemainingCalendarDays}天(收1.5%)" : $"锁{hit.FeeStatus.RemainingCalendarDays}天");
+
+            SwingHitRows.Add(new SwingHitDisplayRow
+            {
+                Name = hit.Name,
+                CodeOrTag = hit.CodeOrTag,
+                SignalBadgeText = isBuy ? "买入线" : "卖出线",
+                IsBuySignal = isBuy,
+                PriceOrEstimateText = hit.PriceOrEstimateText,
+                CumulativeText = $"累计 {cumStr}{thStr}",
+                FeeBadgeText = feeBadge,
+                IsFeeWarning = hit.FeeStatus is not null && !hit.FeeStatus.IsFeeFree && !isBuy,
+                FeeDetailTooltip = hit.FeeStatus?.DetailText ?? ""
+            });
+        }
+
+        UpdateLiveState();
+    }
+
     public void UpdateLiveState()
     {
         var chinaNow = ChinaTimeHelper.ToChinaTime(_clock.UtcNow);
         BeijingTimeText = $"北京时间 {chinaNow:yyyy-MM-dd HH:mm:ss}";
+
+        if (SwingEvent is not null)
+        {
+            var swingCutoff = ChinaTimeHelper.CreateChinaDateTimeOffset(SwingEvent.BusinessDate, SwingEvent.CutoffTime);
+            var swingRem = swingCutoff - chinaNow;
+            if (swingRem <= TimeSpan.Zero)
+            {
+                IsAfterCutoff = true;
+                CountdownText = $"已超过当日 {SwingEvent.CutoffTime:HH:mm} 截止时间（当前申请将按下一交易日确认）";
+            }
+            else
+            {
+                IsAfterCutoff = false;
+                CountdownText = swingRem.TotalHours >= 1
+                    ? $"距离 {SwingEvent.CutoffTime:HH:mm} 截止还剩 {(int)swingRem.TotalHours:00}:{swingRem.Minutes:00}:{swingRem.Seconds:00}"
+                    : $"距离 {SwingEvent.CutoffTime:HH:mm} 截止还剩 {swingRem.Minutes:00} 分 {swingRem.Seconds:00} 秒";
+            }
+            return;
+        }
 
         if (ReminderEvent is null)
             return;

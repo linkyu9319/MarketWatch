@@ -321,6 +321,171 @@
                 </ScrollViewer>
             </TabItem>
 
+            <!-- Tab 4.5: Swing Anchors, 7-Day Fee-Free & Active Fund Intraday Estimation -->
+            <TabItem Header="波段与基金估值">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
+                    <StackPanel Margin="4">
+                        <!-- 14:40 Tail-Market Swing Alert Config -->
+                        <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="测试尾盘提醒"
+                                        Command="{Binding TestSwingReminderCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}" Padding="10,4" VerticalAlignment="Center" />
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <CheckBox Content="启用交易日尾盘波段触线提醒（小窗闪烁 + 轻量弹窗）"
+                                              IsChecked="{Binding EnableSwingClosingReminder}"
+                                              VerticalAlignment="Center" Margin="0,0,14,0" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="检查时刻：" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                        <ComboBox ItemsSource="{Binding Hours}" SelectedItem="{Binding SwingClosingHour}" Width="56" FontFamily="{StaticResource MonoFont}" />
+                                        <TextBlock Text=":" Margin="4,0" VerticalAlignment="Center" FontWeight="Bold" />
+                                        <ComboBox ItemsSource="{Binding Minutes}" SelectedItem="{Binding SwingClosingMinute}" Width="56" FontFamily="{StaticResource MonoFont}" />
+                                    </StackPanel>
+                                </WrapPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <!-- Watchlist Swing Anchor & 7-Day Fee-Free Settings -->
+                        <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="自选标的波段锚点与 C 类 7 天免赎回费" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                <TextBlock Text="设置上次买卖基准点位与目标买卖阈值（如买入 -3.5%、卖出 6.0%）后，主界面与悬浮小窗自动展示「距锚点累计涨跌幅」并高亮触线。"
+                                           FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+
+                                <ItemsControl ItemsSource="{Binding WatchlistSwings}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource ElevatedBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6" Margin="0,0,0,6">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="135" />
+                                                        <ColumnDefinition Width="85" />
+                                                        <ColumnDefinition Width="68" />
+                                                        <ColumnDefinition Width="68" />
+                                                        <ColumnDefinition Width="105" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                        <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding DisplayCode}" FontSize="10.5" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextMutedBrush}" />
+                                                    </StackPanel>
+                                                    <TextBox Grid.Column="1" Text="{Binding AnchorPriceText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="基准点位" FontSize="11.5" Padding="6,4" Margin="0,0,6,0" ToolTip="上次买卖基准点位或净值" />
+                                                    <TextBox Grid.Column="2" Text="{Binding BuyThresholdText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="买 -3.5" FontSize="11.5" Padding="6,4" Margin="0,0,6,0" ToolTip="买入阈值(%)，如 -3.5" />
+                                                    <TextBox Grid.Column="3" Text="{Binding SellThresholdText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="卖 6.0" FontSize="11.5" Padding="6,4" Margin="0,0,6,0" ToolTip="卖出阈值(%)，如 6.0" />
+                                                    <TextBox Grid.Column="4" Text="{Binding LastAddDateText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="加仓日期" FontSize="11.5" Padding="6,4" Margin="0,0,4,0" ToolTip="最近加仓日期 yyyy-MM-dd" />
+                                                    <Button Grid.Column="5" Content="今" Command="{Binding DataContext.SetWatchlistAddDateTodayCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"
+                                                            Style="{StaticResource SubtleButtonStyle}" Padding="6,3" FontSize="11" Margin="0,0,8,0" ToolTip="设为今天加仓" />
+                                                    <TextBlock Grid.Column="6" Text="{Binding FeePreviewText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Active Fund Holdings Intraday Estimation -->
+                        <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="+ 导入示例（鹏华碳中和）" Command="{Binding AddPenghuaSampleFundCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}" Padding="10,4" Margin="0,0,6,0" />
+                                        <Button Content="+ 新增主动基金" Command="{Binding AddActiveFundCommand}"
+                                                Style="{StaticResource PrimaryButtonStyle}" Padding="10,4" />
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="主动基金重仓股盘中推算（加权涨跌幅 ÷ 已统计总权重 × 仓位系数）" FontSize="13.5" FontWeight="SemiBold" />
+                                        <TextBlock Text="支持配置多只主动型基金，重仓股行情将随主轮询自动同步，无需手工加入自选表。" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <ItemsControl ItemsSource="{Binding ActiveFunds}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource ElevatedBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                                                <StackPanel>
+                                                    <!-- Row 1: Fund Identity & Flags -->
+                                                    <Grid Margin="0,0,0,8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="90" />
+                                                            <ColumnDefinition Width="80" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" Content="启用" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                        <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="基金名称（如 鹏华碳中和）" FontSize="12" Padding="6,4" Margin="0,0,6,0" />
+                                                        <TextBox Grid.Column="2" Text="{Binding FundCode, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="代码(可选)" FontSize="12" Padding="6,4" Margin="0,0,6,0" />
+                                                        <TextBox Grid.Column="3" Text="{Binding PositionFactorText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="系数0.92" FontSize="12" Padding="6,4" Margin="0,0,8,0" ToolTip="仓位系数，默认 0.92" />
+                                                        <CheckBox Grid.Column="4" IsChecked="{Binding ShowInMiniWindow}" Content="小窗" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                        <Button Grid.Column="5" Content="删除基金"
+                                                                Command="{Binding DataContext.RemoveActiveFundCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                CommandParameter="{Binding}"
+                                                                Style="{StaticResource SubtleButtonStyle}" Padding="8,4" FontSize="11.5" />
+                                                    </Grid>
+
+                                                    <!-- Row 2: Optional Swing Anchor + 7-Day Fee Date -->
+                                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,8" VerticalAlignment="Center">
+                                                        <TextBox Text="{Binding AnchorNavText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="锚点净值(可选)" Width="96" FontSize="11.5" Padding="6,3" Margin="0,0,6,4" ToolTip="上次买卖基准净值" />
+                                                        <TextBox Text="{Binding LastConfirmedNavText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="昨确认净值" Width="88" FontSize="11.5" Padding="6,3" Margin="0,0,6,4" ToolTip="配合锚点净值推算当日净值" />
+                                                        <TextBox Text="{Binding BuyThresholdText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="买 -3.5%" Width="72" FontSize="11.5" Padding="6,3" Margin="0,0,6,4" ToolTip="买入阈值(%)" />
+                                                        <TextBox Text="{Binding SellThresholdText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="卖 6.0%" Width="72" FontSize="11.5" Padding="6,3" Margin="0,0,6,4" ToolTip="卖出阈值(%)" />
+                                                        <TextBox Text="{Binding LastAddDateText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="加仓日期 yyyy-MM-dd" Width="120" FontSize="11.5" Padding="6,3" Margin="0,0,4,4" />
+                                                        <Button Content="今" Command="{Binding SetAddDateTodayCommand}" Style="{StaticResource SubtleButtonStyle}" Padding="6,2" FontSize="11" Margin="0,0,8,4" />
+                                                        <TextBlock Text="{Binding FeePreviewText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,0,4" />
+                                                    </WrapPanel>
+
+                                                    <!-- Row 3: Holdings List -->
+                                                    <ItemsControl ItemsSource="{Binding Holdings}" Margin="0,0,0,6">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid Margin="0,0,0,4">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="95" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="85" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBox Grid.Column="0" Text="{Binding Code, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="股票代码" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                                                    <TextBox Grid.Column="1" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="重仓股名称" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                                                    <TextBox Grid.Column="2" Text="{Binding WeightText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="权重%" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                                                    <Button Grid.Column="3" Content="移除"
+                                                                            Command="{Binding DataContext.RemoveHoldingCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                            CommandParameter="{Binding}"
+                                                                            Style="{StaticResource SubtleButtonStyle}" Padding="8,2" FontSize="11" />
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+
+                                                    <!-- Row 4: Quick Add Holding -->
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="95" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="85" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBox Grid.Column="0" Text="{Binding NewHoldingCode, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="代码如301550" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                                        <TextBox Grid.Column="1" Text="{Binding NewHoldingName, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="名称如斯菱智驱" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                                        <TextBox Grid.Column="2" Text="{Binding NewHoldingWeight, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}" Tag="权重如7.49" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                                        <Button Grid.Column="3" Content="+ 添加重仓股" Command="{Binding AddHoldingCommand}"
+                                                                Style="{StaticResource SubtleButtonStyle}" Padding="8,3" FontSize="11" />
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
             <!-- Tab 5: Data & Config Import/Export (P2) -->
             <TabItem Header="数据与配置">
                 <StackPanel Margin="4,10,4,4">
