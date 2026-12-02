@@ -599,6 +599,7 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                 finally
                 {
                     mainWin.Close();
+                    await mainWin.LastClosingSaveTask;
                 }
 
                 // Verify top-icon alert flash & acknowledgment

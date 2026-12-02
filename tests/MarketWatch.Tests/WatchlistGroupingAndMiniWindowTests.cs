@@ -362,6 +362,7 @@ public sealed class WatchlistGroupingAndMiniWindowTests(WpfApplicationFixture wp
                 {
                     window.AllowTrueClose = true;
                     window.Close();
+                    await window.LastClosingSaveTask;
                 }
             }
             finally

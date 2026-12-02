@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly ThemeManager _themeManager;
 
     public bool AllowTrueClose { get; set; }
+    internal Task LastClosingSaveTask { get; private set; } = Task.CompletedTask;
 
     public MainWindow(MainViewModel viewModel, AppStateCoordinator coordinator, ThemeManager themeManager)
     {
@@ -399,7 +400,7 @@ public partial class MainWindow : Window
         {
             var w = ActualWidth;
             var h = ActualHeight;
-            _ = _coordinator.UpdateSettingsAsync(s =>
+            LastClosingSaveTask = _coordinator.UpdateSettingsAsync(s =>
             {
                 s.WindowWidth = w;
                 s.WindowHeight = h;
