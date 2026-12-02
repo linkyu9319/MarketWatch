@@ -34,7 +34,8 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
         ProviderCapabilities.Search |
         ProviderCapabilities.IntradayHk |
         ProviderCapabilities.IntradayCn |
-        ProviderCapabilities.IntradayUs;
+        ProviderCapabilities.IntradayUs |
+        ProviderCapabilities.Kline;
 
     public static string? ResolveEastmoneySecId(Instrument instrument)
     {
@@ -64,7 +65,7 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
     {
         if (code.StartsWith("SH", StringComparison.OrdinalIgnoreCase))
             return $"1.{code[2..]}";
-        if (code.StartsWith("SZ", StringComparison.OrdinalIgnoreCase))
+        if (code.StartsWith("SZ", StringComparison.OrdinalIgnoreCase) || code.StartsWith("BJ", StringComparison.OrdinalIgnoreCase))
             return $"0.{code[2..]}";
         return code.StartsWith('6') || code.StartsWith('5') ? $"1.{code}" : $"0.{code}";
     }
@@ -492,6 +493,103 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
             Source = "Eastmoney",
             IsSupported = true,
             StatusMessage = points.Count == 0 ? "当前尚未开盘或暂无当日分时数据" : null
+        };
+    }
+
+    public async Task<KlineSeries> GetKlineAsync(
+        Instrument instrument,
+        ChartPeriod period,
+        int count = 80,
+        CancellationToken cancellationToken = default)
+    {
+        var secId = ResolveEastmoneySecId(instrument);
+        if (string.IsNullOrWhiteSpace(secId))
+        {
+            return new KlineSeries
+            {
+                InstrumentId = instrument.Id,
+                Period = period,
+                Source = Name,
+                IsSupported = false,
+                StatusMessage = "无法映射该标的的东方财富 K 线代码"
+            };
+        }
+
+        var klt = period switch
+        {
+            ChartPeriod.Weekly => 102,
+            ChartPeriod.Monthly => 103,
+            _ => 101
+        };
+        var limit = Math.Clamp(count, 20, 240);
+        var url = $"https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={Uri.EscapeDataString(secId)}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt={klt}&fqt=1&end=20500101&lmt={limit}";
+        using var resp = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+        return ParseKlinePayload(instrument.Id, period, json);
+    }
+
+    public static KlineSeries ParseKlinePayload(InstrumentId instrumentId, ChartPeriod period, string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("data", out var dataNode) || dataNode.ValueKind != JsonValueKind.Object)
+        {
+            return new KlineSeries
+            {
+                InstrumentId = instrumentId,
+                Period = period,
+                Source = "Eastmoney",
+                IsSupported = false,
+                StatusMessage = "东方财富未返回该标的 K 线数据"
+            };
+        }
+
+        var byDate = new SortedDictionary<DateOnly, KlineBar>();
+        if (dataNode.TryGetProperty("klines", out var klines) && klines.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in klines.EnumerateArray())
+            {
+                var line = item.GetString();
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+
+                // Format: "yyyy-MM-dd,open,close,high,low,vol"
+                var parts = line.Split(',');
+                if (parts.Length < 5)
+                    continue;
+
+                if (!DateOnly.TryParseExact(parts[0].Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                    continue;
+                if (!decimal.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var open) || open <= 0m)
+                    continue;
+                if (!decimal.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var close) || close <= 0m)
+                    continue;
+                if (!decimal.TryParse(parts[3].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var high) || high <= 0m)
+                    continue;
+                if (!decimal.TryParse(parts[4].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var low) || low <= 0m)
+                    continue;
+
+                decimal? vol = parts.Length >= 6 &&
+                               decimal.TryParse(parts[5].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) &&
+                               v >= 0m
+                    ? v : null;
+
+                var safeHigh = Math.Max(high, Math.Max(open, close));
+                var safeLow = Math.Min(low, Math.Min(open, close));
+                byDate[date] = new KlineBar(date, open, close, safeHigh, safeLow, vol);
+            }
+        }
+
+        var bars = byDate.Values.ToList();
+        return new KlineSeries
+        {
+            InstrumentId = instrumentId,
+            Period = period,
+            Bars = bars,
+            Source = "Eastmoney",
+            IsSupported = bars.Count > 0,
+            StatusMessage = bars.Count == 0 ? "东方财富暂无该周期 K 线数据" : null
         };
     }
 

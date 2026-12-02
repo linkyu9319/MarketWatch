@@ -96,6 +96,24 @@ public sealed record IntradaySeries
     public string? StatusMessage { get; init; }
 }
 
+public sealed record KlineBar(
+    DateOnly Date,
+    decimal Open,
+    decimal Close,
+    decimal High,
+    decimal Low,
+    decimal? Volume = null);
+
+public sealed record KlineSeries
+{
+    public required InstrumentId InstrumentId { get; init; }
+    public ChartPeriod Period { get; init; } = ChartPeriod.Daily;
+    public IReadOnlyList<KlineBar> Bars { get; init; } = Array.Empty<KlineBar>();
+    public string Source { get; init; } = string.Empty;
+    public bool IsSupported { get; init; }
+    public string? StatusMessage { get; init; }
+}
+
 public sealed record SearchResultItem
 {
     public required Instrument Instrument { get; init; }

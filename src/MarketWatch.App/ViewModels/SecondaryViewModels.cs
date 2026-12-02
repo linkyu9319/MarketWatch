@@ -165,7 +165,7 @@ public sealed partial class MiniWindowViewModel : ObservableObject
             {
                 var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager);
                 if (latest.TryGetValue(inst.Id, out var q))
-                    vm.ApplyQuote(q);
+                    vm.ApplyQuote(q, today);
                 else
                     vm.RefreshSwingAndFeeBadges(today);
                 CompactItems.Add(vm);
@@ -192,7 +192,7 @@ public sealed partial class MiniWindowViewModel : ObservableObject
             foreach (var item in CompactItems)
             {
                 if (resp.Quotes.TryGetValue(item.Id, out var q))
-                    item.ApplyQuote(q);
+                    item.ApplyQuote(q, today);
             }
 
             if (ActiveFundItems.Count > 0)

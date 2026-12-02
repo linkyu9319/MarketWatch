@@ -90,9 +90,11 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
         }
     }
 
-    public void ApplyQuote(Quote quote)
+    public void ApplyQuote(Quote quote, DateOnly? todayChinaOverride = null)
     {
         LatestQuote = quote;
+        var todayCst = todayChinaOverride
+                       ?? ChinaTimeHelper.GetChinaDate(quote.ReceivedAt != default ? quote.ReceivedAt : DateTimeOffset.UtcNow);
         if (!string.IsNullOrWhiteSpace(quote.Name))
         {
             Name = quote.Name;
@@ -135,7 +137,6 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
         if (quote.QuoteTime.HasValue)
         {
             var qtCst = ChinaTimeHelper.ToChinaTime(quote.QuoteTime.Value);
-            var todayCst = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow);
             QuoteTimeText = DateOnly.FromDateTime(qtCst.DateTime) == todayCst
                 ? qtCst.ToString("HH:mm:ss")
                 : qtCst.ToString("MM-dd HH:mm");
@@ -174,7 +175,7 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
 
         SourceAndDelayText = $"{sourceName}·{delayLabel}";
         IsStaleOrError = quote.DelayStatus == DelayStatus.Stale || !string.IsNullOrWhiteSpace(quote.Error);
-        RefreshSwingAndFeeBadges();
+        RefreshSwingAndFeeBadges(todayCst);
 
         var baseTip = !string.IsNullOrWhiteSpace(quote.Error)
             ? $"{quote.Error}（接收时间：{ChinaTimeHelper.ToChinaTime(quote.ReceivedAt):HH:mm:ss}）"

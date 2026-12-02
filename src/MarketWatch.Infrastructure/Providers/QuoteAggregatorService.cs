@@ -302,6 +302,71 @@ public sealed class QuoteAggregatorService : IQuoteAggregator
         };
     }
 
+    public async Task<KlineSeries> GetKlineAsync(
+        Instrument instrument,
+        ChartPeriod period,
+        int count = 80,
+        CancellationToken cancellationToken = default)
+    {
+        var ordered = GetOrderedProviders()
+            .Where(p => p.Capabilities.HasFlag(ProviderCapabilities.Kline))
+            .ToList();
+
+        KlineSeries? fallbackEmpty = null;
+        var triedSources = new List<string>();
+
+        foreach (var provider in ordered)
+        {
+            triedSources.Add(provider.Name);
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(ProviderTimeout);
+                var series = await provider.GetKlineAsync(instrument, period, count, cts.Token).ConfigureAwait(false);
+                if (series.IsSupported && series.Bars.Count > 0)
+                {
+                    return series;
+                }
+                if (fallbackEmpty is null || (series.IsSupported && !fallbackEmpty.IsSupported))
+                {
+                    fallbackEmpty = series;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("Kline", $"Provider {provider.Name} kline ({period}) failed for {instrument.Id}: {ex.Message}");
+            }
+        }
+
+        if (fallbackEmpty is not null && triedSources.Count > 1 && !fallbackEmpty.IsSupported)
+        {
+            var triedLabel = string.Join(" / ", triedSources.Select(s => s switch
+            {
+                "Eastmoney" => "东方财富",
+                "Tencent" => "腾讯财经",
+                _ => s
+            }));
+            return fallbackEmpty with
+            {
+                Source = string.Join(" + ", triedSources),
+                StatusMessage = $"{triedLabel} 均未返回该标的 K 线数据"
+            };
+        }
+
+        return fallbackEmpty ?? new KlineSeries
+        {
+            InstrumentId = instrument.Id,
+            Period = period,
+            Source = "无",
+            IsSupported = false,
+            StatusMessage = "当前数据源暂不支持该标的 K 线走势或网络不可用"
+        };
+    }
+
     public IReadOnlyList<ProviderHealthSnapshot> GetProviderHealthSnapshots()
     {
         lock (_sync)

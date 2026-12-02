@@ -32,7 +32,7 @@ public partial class MainWindow : Window
         Width = _coordinator.Settings.WindowWidth;
         Height = _coordinator.Settings.WindowHeight;
 
-        _vm.IntradayChart.SeriesChanged += OnIntradaySeriesChanged;
+        _vm.IntradayChart.ChartDataChanged += OnChartDataChanged;
         _vm.ColumnSortClearRequested += OnColumnSortClearRequested;
         _themeManager.ThemeOrColorsChanged += OnThemeChanged;
         _themeManager.ApplyToWindow(this);
@@ -141,18 +141,31 @@ public partial class MainWindow : Window
 
     private void OnThemeChanged()
     {
-        Dispatcher.BeginInvoke(() => RenderIntradayChart(_vm.IntradayChart.CurrentSeries));
+        Dispatcher.BeginInvoke(RenderCurrentChart);
     }
 
-    private void OnIntradaySeriesChanged(IntradaySeries? series)
+    private void OnChartDataChanged()
     {
-        Dispatcher.BeginInvoke(() => RenderIntradayChart(series));
+        Dispatcher.BeginInvoke(RenderCurrentChart);
+    }
+
+    private void RenderCurrentChart()
+    {
+        if (_vm.IntradayChart.SelectedPeriod == ChartPeriod.Intraday)
+        {
+            RenderIntradayChart(_vm.IntradayChart.CurrentSeries);
+        }
+        else
+        {
+            RenderKlineChart(_vm.IntradayChart.CurrentKlineSeries);
+        }
     }
 
     private void RenderIntradayChart(IntradaySeries? series)
     {
         var plt = IntradayPlot.Plot;
         plt.Clear();
+        plt.Axes.DateTimeTicksBottom();
 
         var isDark = _themeManager.CurrentTheme == MarketWatch.Core.Models.ThemeMode.Dark;
         var bgColor = isDark ? ScottPlot.Color.FromHex("#161B22") : ScottPlot.Color.FromHex("#FFFFFF");
@@ -213,11 +226,133 @@ public partial class MainWindow : Window
             hline.LineWidth = 1.1f;
         }
 
-        plt.Axes.DateTimeTicksBottom();
         plt.Axes.AutoScale();
         plt.Layout.Frameless(false);
 
         IntradayPlot.Refresh();
+    }
+
+    private void RenderKlineChart(KlineSeries? series)
+    {
+        var plt = IntradayPlot.Plot;
+        plt.Clear();
+
+        var isDark = _themeManager.CurrentTheme == MarketWatch.Core.Models.ThemeMode.Dark;
+        var bgColor = isDark ? ScottPlot.Color.FromHex("#161B22") : ScottPlot.Color.FromHex("#FFFFFF");
+        var gridColor = isDark ? ScottPlot.Color.FromHex("#263142") : ScottPlot.Color.FromHex("#E2E8F0");
+        var textColor = isDark ? ScottPlot.Color.FromHex("#94A3B8") : ScottPlot.Color.FromHex("#475569");
+
+        plt.FigureBackground.Color = bgColor;
+        plt.DataBackground.Color = bgColor;
+        plt.Axes.Color(textColor);
+        plt.Grid.MajorLineColor = gridColor;
+
+        if (series is null || !series.IsSupported || series.Bars.Count == 0)
+        {
+            plt.Axes.Bottom.TickGenerator = new ScottPlot.TickGenerators.NumericManual();
+            IntradayPlot.Refresh();
+            return;
+        }
+
+        var allBars = series.Bars;
+        var displayCount = Math.Min(60, allBars.Count);
+        var startIdx = allBars.Count - displayCount;
+
+        var ohlcs = new List<OHLC>(displayCount);
+        for (var i = 0; i < displayCount; i++)
+        {
+            var b = allBars[startIdx + i];
+            ohlcs.Add(new OHLC(
+                (double)b.Open,
+                (double)b.High,
+                (double)b.Low,
+                (double)b.Close,
+                b.Date.ToDateTime(TimeOnly.MinValue),
+                TimeSpan.FromDays(1)));
+        }
+
+        var candles = plt.Add.Candlestick(ohlcs);
+        candles.Sequential = true;
+
+        var redHex = isDark ? "#FB7185" : "#DC2626";
+        var greenHex = isDark ? "#34D399" : "#059669";
+        if (_themeManager.CurrentColorScheme == ColorScheme.ChinaRedUpGreenDown)
+        {
+            candles.RisingColor = ScottPlot.Color.FromHex(redHex);
+            candles.FallingColor = ScottPlot.Color.FromHex(greenHex);
+        }
+        else
+        {
+            candles.RisingColor = ScottPlot.Color.FromHex(greenHex);
+            candles.FallingColor = ScottPlot.Color.FromHex(redHex);
+        }
+
+        // Overlay smooth MA5 / MA10 / MA20 moving averages pre-warmed using full fetched history
+        AddMovingAverageLine(plt, allBars, startIdx, displayCount, 5, isDark ? "#F59E0B" : "#D97706");
+        AddMovingAverageLine(plt, allBars, startIdx, displayCount, 10, isDark ? "#38BDF8" : "#0284C7");
+        AddMovingAverageLine(plt, allBars, startIdx, displayCount, 20, isDark ? "#A78BFA" : "#7C3AED");
+
+        // Manual sequential date labels (no weekend/holiday gaps)
+        var manualTicks = new ScottPlot.TickGenerators.NumericManual();
+        var dateFormat = series.Period == ChartPeriod.Daily ? "MM-dd" : "yy-MM";
+        var tickCount = Math.Min(6, displayCount);
+        if (tickCount == 1)
+        {
+            manualTicks.AddMajor(0, allBars[startIdx].Date.ToString(dateFormat));
+        }
+        else
+        {
+            var step = Math.Max(1, (displayCount - 1) / (tickCount - 1));
+            var lastTickIdx = -1;
+            for (var idx = 0; idx < displayCount; idx += step)
+            {
+                manualTicks.AddMajor(idx, allBars[startIdx + idx].Date.ToString(dateFormat));
+                lastTickIdx = idx;
+            }
+            if (displayCount - 1 - lastTickIdx >= Math.Max(2, step / 2))
+            {
+                manualTicks.AddMajor(displayCount - 1, allBars[^1].Date.ToString(dateFormat));
+            }
+        }
+        plt.Axes.Bottom.TickGenerator = manualTicks;
+
+        plt.Axes.AutoScale();
+        plt.Axes.SetLimitsX(-0.8, displayCount - 0.2);
+        plt.Layout.Frameless(false);
+
+        IntradayPlot.Refresh();
+    }
+
+    private static void AddMovingAverageLine(
+        Plot plt,
+        IReadOnlyList<KlineBar> allBars,
+        int startIdx,
+        int displayCount,
+        int period,
+        string hexColor)
+    {
+        var xs = new List<double>(displayCount);
+        var ys = new List<double>(displayCount);
+        for (var i = 0; i < displayCount; i++)
+        {
+            var absIdx = startIdx + i;
+            if (absIdx + 1 < period)
+                continue;
+            decimal sum = 0m;
+            for (var k = absIdx - period + 1; k <= absIdx; k++)
+            {
+                sum += allBars[k].Close;
+            }
+            xs.Add(i);
+            ys.Add((double)(sum / period));
+        }
+
+        if (xs.Count < 2)
+            return;
+
+        var ma = plt.Add.ScatterLine(xs.ToArray(), ys.ToArray());
+        ma.Color = ScottPlot.Color.FromHex(hexColor);
+        ma.LineWidth = 1.15f;
     }
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
@@ -251,7 +386,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _vm.IntradayChart.SeriesChanged -= OnIntradaySeriesChanged;
+        _vm.IntradayChart.ChartDataChanged -= OnChartDataChanged;
         _vm.ColumnSortClearRequested -= OnColumnSortClearRequested;
         _themeManager.ThemeOrColorsChanged -= OnThemeChanged;
         base.OnClosed(e);

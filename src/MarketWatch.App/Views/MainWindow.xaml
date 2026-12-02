@@ -279,7 +279,7 @@
                                   ContextMenuOpening="OnWatchlistContextMenuOpening">
                             <DataGrid.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="查看当日分时图"
+                                    <MenuItem Header="查看走势图（分时 / 日K / 周K）"
                                               Command="{Binding InspectIntradayCommand}"
                                               CommandParameter="{Binding SelectedItem}" />
                                     <MenuItem Header="设置波段锚点 / 7天持有期..."
@@ -856,9 +856,9 @@
             </Grid>
         </Border>
 
-        <!-- Row 3: Collapsible P1 Intraday Chart Drawer -->
+        <!-- Row 3: Collapsible Intraday & Daily/Weekly/Monthly K-Line Chart Drawer -->
         <Border Grid.Row="3"
-                Height="205"
+                Height="242"
                 Margin="12,0,12,8"
                 Background="{DynamicResource CardBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderSubtleBrush}"
@@ -877,21 +877,59 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel>
+                    <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="{Binding IntradayChart.Title}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding IntradayChart.Subtitle}"
                                    FontSize="11"
-                                   Foreground="{DynamicResource TextSecondaryBrush}" />
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="刷新分时"
+                        <RadioButton GroupName="ChartPeriodTabs"
+                                     Content="分时"
+                                     IsChecked="{Binding IntradayChart.IsIntradaySelected, Mode=OneWay}"
+                                     Command="{Binding IntradayChart.SelectPeriodCommand}"
+                                     CommandParameter="Intraday"
+                                     Style="{StaticResource GroupTabRadioStyle}"
+                                     Padding="8,3"
+                                     FontSize="11.5"
+                                     Margin="0,0,3,0" />
+                        <RadioButton GroupName="ChartPeriodTabs"
+                                     Content="日K"
+                                     IsChecked="{Binding IntradayChart.IsDailyKlineSelected, Mode=OneWay}"
+                                     Command="{Binding IntradayChart.SelectPeriodCommand}"
+                                     CommandParameter="Daily"
+                                     Style="{StaticResource GroupTabRadioStyle}"
+                                     Padding="8,3"
+                                     FontSize="11.5"
+                                     Margin="0,0,3,0" />
+                        <RadioButton GroupName="ChartPeriodTabs"
+                                     Content="周K"
+                                     IsChecked="{Binding IntradayChart.IsWeeklyKlineSelected, Mode=OneWay}"
+                                     Command="{Binding IntradayChart.SelectPeriodCommand}"
+                                     CommandParameter="Weekly"
+                                     Style="{StaticResource GroupTabRadioStyle}"
+                                     Padding="8,3"
+                                     FontSize="11.5"
+                                     Margin="0,0,3,0" />
+                        <RadioButton GroupName="ChartPeriodTabs"
+                                     Content="月K"
+                                     IsChecked="{Binding IntradayChart.IsMonthlyKlineSelected, Mode=OneWay}"
+                                     Command="{Binding IntradayChart.SelectPeriodCommand}"
+                                     CommandParameter="Monthly"
+                                     Style="{StaticResource GroupTabRadioStyle}"
+                                     Padding="8,3"
+                                     FontSize="11.5"
+                                     Margin="0,0,8,0" />
+                        <Button Content="刷新"
                                 Command="{Binding IntradayChart.RefreshIntradayCommand}"
                                 Style="{StaticResource SubtleButtonStyle}"
                                 Padding="8,3"
-                                Margin="0,0,6,0" />
+                                Margin="0,0,5,0" />
                         <Button Content="收起"
                                 Command="{Binding CloseIntradayDrawerCommand}"
                                 Style="{StaticResource SubtleButtonStyle}"

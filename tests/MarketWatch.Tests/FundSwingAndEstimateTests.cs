@@ -494,6 +494,33 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                     menuItems[0].Command!.Execute(menuItems[0].CommandParameter);
                     Assert.NotNull(mainRequested);
                     Assert.Equal("016530", mainRequested!.FundCode);
+
+                    // Verify post-close drift indicator on ActiveFundEstimateViewModel (e.g. official -0.82% vs est +2.17% -> 疑调仓)
+                    var driftFund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+                    driftFund.LastConfirmedNav = 1.7832m;
+                    driftFund.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+                    driftFund.LastConfirmedChangePercent = -0.82m;
+                    var driftQuotes = driftFund.Holdings.ToDictionary(
+                        h => h.InstrumentId,
+                        h => MakeQuote(h.InstrumentId, h.Name, 100m, 2.29m, new DateTimeOffset(2026, 12, 1, 15, 0, 0, TimeSpan.FromHours(8))));
+                    var driftVm = new ActiveFundEstimateViewModel(driftFund, new ThemeManager());
+                    driftVm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(driftFund, driftQuotes, new DateOnly(2026, 12, 1)));
+                    Assert.True(driftVm.IsOfficialConfirmed);
+                    Assert.Contains("疑调仓", driftVm.EstimatedNavText);
+
+                    // Verify MainWindow Daily/Weekly K-line candlestick rendering & switching back to Intraday
+                    mainVm.SelectGroupTabCommand.Execute("All");
+                    mainVm.InspectIntradayCommand.Execute(mainVm.WatchlistItems[0]);
+                    await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Daily");
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Daily, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.True(mainVm.IntradayChart.HasChartData);
+                    await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Weekly");
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Weekly, mainVm.IntradayChart.SelectedPeriod);
+                    await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Intraday");
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Intraday, mainVm.IntradayChart.SelectedPeriod);
                 }
                 finally
                 {
@@ -597,7 +624,7 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
     {
         public HashSet<InstrumentId> RequestedIds { get; } = new();
         public string Name => "Tencent";
-        public ProviderCapabilities Capabilities => ProviderCapabilities.BatchQuotes;
+        public ProviderCapabilities Capabilities => ProviderCapabilities.BatchQuotes | ProviderCapabilities.Kline;
         public Task<IReadOnlyDictionary<InstrumentId, Quote>> GetQuotesAsync(IReadOnlyList<Instrument> instruments, CancellationToken ct = default)
         {
             var dict = new Dictionary<InstrumentId, Quote>();
@@ -612,6 +639,24 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
             Task.FromResult<IReadOnlyList<SearchResultItem>>([]);
         public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken ct = default) =>
             Task.FromResult(new IntradaySeries { InstrumentId = instrument.Id, Source = Name, IsSupported = false });
+        public Task<KlineSeries> GetKlineAsync(Instrument instrument, ChartPeriod period, int count = 80, CancellationToken ct = default)
+        {
+            var bars = Enumerable.Range(0, 25).Select(i =>
+            {
+                var d = new DateOnly(2026, 11, 1).AddDays(i);
+                var o = 3500m + i * 5m;
+                var c = o + (i % 2 == 0 ? 12m : -8m);
+                return new KlineBar(d, o, c, Math.Max(o, c) + 6m, Math.Min(o, c) - 6m, 1000m);
+            }).ToList();
+            return Task.FromResult(new KlineSeries
+            {
+                InstrumentId = instrument.Id,
+                Period = period,
+                Bars = bars,
+                Source = Name,
+                IsSupported = true
+            });
+        }
     }
 }
 #endif

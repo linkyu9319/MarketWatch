@@ -119,7 +119,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         if (IntradayChart.CurrentInstrument?.Id == value.Id &&
-            (IntradayChart.CurrentSeries is not null || IntradayChart.IsLoading))
+            (IntradayChart.HasLoadedCurrentPeriod || IntradayChart.IsLoading))
         {
             return;
         }
@@ -144,7 +144,7 @@ public sealed partial class MainViewModel : ObservableObject
                 var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager, HandleMiniWindowToggled);
                 if (existingQuotes.TryGetValue(inst.Id, out var q))
                 {
-                    vm.ApplyQuote(q);
+                    vm.ApplyQuote(q, today);
                 }
                 else
                 {
@@ -302,7 +302,7 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 if (response.Quotes.TryGetValue(item.Id, out var quote))
                 {
-                    item.ApplyQuote(quote);
+                    item.ApplyQuote(quote, today);
                 }
             }
 

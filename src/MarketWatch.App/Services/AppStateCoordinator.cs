@@ -901,6 +901,9 @@ public sealed class AppStateCoordinator : IDisposable
     public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken ct = default) =>
         _aggregator.GetIntradayAsync(instrument, ct);
 
+    public Task<KlineSeries> GetKlineAsync(Instrument instrument, ChartPeriod period, int count = 80, CancellationToken ct = default) =>
+        _aggregator.GetKlineAsync(instrument, period, count, ct);
+
     public IReadOnlyList<ProviderHealthSnapshot> GetProviderHealth() =>
         _aggregator.GetProviderHealthSnapshots();
 

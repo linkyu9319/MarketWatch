@@ -40,7 +40,8 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         ProviderCapabilities.Search |
         ProviderCapabilities.IntradayHk |
         ProviderCapabilities.IntradayCn |
-        ProviderCapabilities.IntradayUs;
+        ProviderCapabilities.IntradayUs |
+        ProviderCapabilities.Kline;
 
     public static string? ResolveTencentCode(Instrument instrument)
     {
@@ -589,6 +590,151 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             StatusMessage = statusMsg
         };
     }
+
+    public async Task<KlineSeries> GetKlineAsync(
+        Instrument instrument,
+        ChartPeriod period,
+        int count = 80,
+        CancellationToken cancellationToken = default)
+    {
+        var txCode = ResolveTencentCode(instrument);
+        if (string.IsNullOrWhiteSpace(txCode))
+        {
+            return new KlineSeries
+            {
+                InstrumentId = instrument.Id,
+                Period = period,
+                Source = Name,
+                IsSupported = false,
+                StatusMessage = "无法映射该标的的腾讯 K 线代码"
+            };
+        }
+
+        var periodKey = period switch
+        {
+            ChartPeriod.Weekly => "week",
+            ChartPeriod.Monthly => "month",
+            _ => "day"
+        };
+        var limit = Math.Clamp(count, 20, 240);
+        var url = $"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={Uri.EscapeDataString(txCode)},{periodKey},,,{limit},qfq";
+        using var resp = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+        return ParseKlinePayload(instrument.Id, txCode, period, json);
+    }
+
+    public static KlineSeries ParseKlinePayload(InstrumentId instrumentId, string txCode, ChartPeriod period, string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("data", out var dataNode) || dataNode.ValueKind != JsonValueKind.Object)
+        {
+            return new KlineSeries
+            {
+                InstrumentId = instrumentId,
+                Period = period,
+                Source = "Tencent",
+                IsSupported = false,
+                StatusMessage = "腾讯财经未返回 K 线数据"
+            };
+        }
+
+        JsonElement symNode = default;
+        if (dataNode.TryGetProperty(txCode, out var exactSym) && exactSym.ValueKind == JsonValueKind.Object)
+        {
+            symNode = exactSym;
+        }
+        else
+        {
+            var normalizedTx = txCode.Replace(".", "");
+            var matched = dataNode.EnumerateObject()
+                .FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.Object &&
+                                     p.Name.Replace(".", "").Equals(normalizedTx, StringComparison.OrdinalIgnoreCase));
+            if (matched.Value.ValueKind == JsonValueKind.Object)
+            {
+                symNode = matched.Value;
+            }
+            else
+            {
+                var first = dataNode.EnumerateObject().FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.Object);
+                if (first.Value.ValueKind != JsonValueKind.Object)
+                {
+                    return new KlineSeries
+                    {
+                        InstrumentId = instrumentId,
+                        Period = period,
+                        Source = "Tencent",
+                        IsSupported = false,
+                        StatusMessage = "腾讯财经 K 线数据中未找到对应标的"
+                    };
+                }
+                symNode = first.Value;
+            }
+        }
+
+        var periodKey = period switch
+        {
+            ChartPeriod.Weekly => "week",
+            ChartPeriod.Monthly => "month",
+            _ => "day"
+        };
+
+        // Stocks/ETFs return "qfqday"/"qfqweek"/"qfqmonth"; indices return "day"/"week"/"month"
+        JsonElement arr = default;
+        if (!symNode.TryGetProperty("qfq" + periodKey, out arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            symNode.TryGetProperty(periodKey, out arr);
+        }
+
+        var byDate = new SortedDictionary<DateOnly, KlineBar>();
+        if (arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var row in arr.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Array || row.GetArrayLength() < 5)
+                    continue;
+
+                var dateStr = ReadJsonTokenString(row[0])?.Trim();
+                if (string.IsNullOrWhiteSpace(dateStr) ||
+                    !DateOnly.TryParseExact(dateStr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                    continue;
+
+                var open = ParsePositiveDecimal(ReadJsonTokenString(row[1]));
+                var close = ParsePositiveDecimal(ReadJsonTokenString(row[2]));
+                var high = ParsePositiveDecimal(ReadJsonTokenString(row[3]));
+                var low = ParsePositiveDecimal(ReadJsonTokenString(row[4]));
+                if (!open.HasValue || !close.HasValue || !high.HasValue || !low.HasValue)
+                    continue;
+
+                decimal? vol = row.GetArrayLength() >= 6 ? ParseDecimal(ReadJsonTokenString(row[5])) : null;
+                if (vol is < 0m) vol = null;
+
+                var safeHigh = Math.Max(high.Value, Math.Max(open.Value, close.Value));
+                var safeLow = Math.Min(low.Value, Math.Min(open.Value, close.Value));
+                byDate[date] = new KlineBar(date, open.Value, close.Value, safeHigh, safeLow, vol);
+            }
+        }
+
+        var bars = byDate.Values.ToList();
+        return new KlineSeries
+        {
+            InstrumentId = instrumentId,
+            Period = period,
+            Bars = bars,
+            Source = "Tencent",
+            IsSupported = bars.Count > 0,
+            StatusMessage = bars.Count == 0 ? "腾讯财经暂无该周期 K 线数据" : null
+        };
+    }
+
+    private static string? ReadJsonTokenString(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.GetRawText(),
+        _ => null
+    };
 
     private static decimal? ParseDecimal(string? s)
     {

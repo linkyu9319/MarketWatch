@@ -58,3 +58,19 @@ jobs:
         with:
           generate_release_notes: false
           files: publish/MarketWatch-${{ steps.version.outputs.VERSION }}-win-x64.exe
+
+      - name: Keep At Most 3 Latest Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json"; "User-Agent" = "MarketWatch-release" }
+          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:REPO/releases?per_page=100" -Headers $headers
+          $sorted = $releases | Where-Object { $_.tag_name -match '^v(\d+)\.(\d+)\.(\d+)$' } | Sort-Object { [version]($_.tag_name.TrimStart('v')) } -Descending
+          $toDelete = $sorted | Select-Object -Skip 3
+          foreach ($rel in $toDelete) {
+            Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:REPO/releases/$($rel.id)" -Headers $headers
+            try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:REPO/git/refs/tags/$($rel.tag_name)" -Headers $headers } catch {}
+          }

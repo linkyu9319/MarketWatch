@@ -111,9 +111,19 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
             var dateTag = result.OfficialConfirmedNavDate.HasValue
                 ? $" ({result.OfficialConfirmedNavDate.Value:MM-dd})"
                 : "";
-            var estDiffPart = result.EstimatedChangePercent.HasValue
-                ? $" · 重仓估 {(result.EstimatedChangePercent.Value > 0m ? "+" : "")}{result.EstimatedChangePercent.Value:0.00}%"
-                : "";
+            var estDiffPart = "";
+            if (result.EstimatedChangePercent.HasValue)
+            {
+                var estVal = result.EstimatedChangePercent.Value;
+                estDiffPart = $" · 重仓估 {(estVal > 0m ? "+" : "")}{estVal:0.00}%";
+                if (result.OfficialConfirmedChangePercent.HasValue)
+                {
+                    var diff = Math.Round(result.OfficialConfirmedChangePercent.Value - estVal, 2, MidpointRounding.AwayFromZero);
+                    var diffSign = diff > 0m ? "+" : "";
+                    var driftTag = !isEtfFeeder && Math.Abs(diff) >= 1.5m ? "·疑调仓" : "";
+                    estDiffPart += $" (偏差{diffSign}{diff:0.00}%{driftTag})";
+                }
+            }
             EstimatedNavText = $"官方净值 {result.OfficialConfirmedNav.Value:0.0000}{dateTag}{estDiffPart}";
         }
         else if (result.EstimatedNav.HasValue)

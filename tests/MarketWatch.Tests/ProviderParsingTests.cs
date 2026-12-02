@@ -359,6 +359,105 @@ public sealed class ProviderParsingTests
         Assert.Equal(5243.02m, result.PreviousClose);
     }
 
+    [Fact]
+    public void KlineParsers_ParseEastmoneyAndTencentDailyWeeklyAndQfqPayloadsAccurately()
+    {
+        const string emDailyJson = """
+        {"data":{"code":"HSTECH","market":124,"klines":[
+          "2026-11-27,3433.38,3637.88,3648.74,3433.38,2534040240",
+          "2026-12-01,3601.83,3587.07,3617.32,3567.29,1587482992"
+        ]}}
+        """;
+        var emDaily = EastmoneyQuoteProvider.ParseKlinePayload(DefaultPresets.HstechId, ChartPeriod.Daily, emDailyJson);
+        Assert.True(emDaily.IsSupported);
+        Assert.Equal("Eastmoney", emDaily.Source);
+        Assert.Equal(ChartPeriod.Daily, emDaily.Period);
+        Assert.Equal(2, emDaily.Bars.Count);
+        Assert.Equal(new DateOnly(2026, 12, 1), emDaily.Bars[1].Date);
+        Assert.Equal(3601.83m, emDaily.Bars[1].Open);
+        Assert.Equal(3587.07m, emDaily.Bars[1].Close);
+        Assert.Equal(3617.32m, emDaily.Bars[1].High);
+        Assert.Equal(3567.29m, emDaily.Bars[1].Low);
+
+        const string txWeeklyIndexJson = """
+        {"code":0,"data":{"hkHSTECH":{"week":[
+          ["2026-11-27","3443.760","3637.880","3648.740","3367.150","332677858299.000"],
+          ["2026-12-01","3679.480","3587.070","3686.180","3567.290","95810096255.129"]
+        ]}}}
+        """;
+        var txWeekly = TencentQuoteProvider.ParseKlinePayload(DefaultPresets.HstechId, "hkHSTECH", ChartPeriod.Weekly, txWeeklyIndexJson);
+        Assert.True(txWeekly.IsSupported);
+        Assert.Equal("Tencent", txWeekly.Source);
+        Assert.Equal(2, txWeekly.Bars.Count);
+        Assert.Equal(3679.480m, txWeekly.Bars[1].Open);
+        Assert.Equal(3587.070m, txWeekly.Bars[1].Close);
+
+        // Stock/ETF payloads on Tencent use "qfqday" rather than "day"
+        var goldEtfId = new InstrumentId(Market.CN, AssetType.Etf, "SH518880");
+        const string txQfqDayJson = """
+        {"code":0,"data":{"sh518880":{"qfqday":[
+          ["2026-11-30","7.499","7.442","7.504","7.416","5507507.000"],
+          ["2026-12-01","7.336","7.411","7.442","7.298","6041305"]
+        ]}}}
+        """;
+        var txQfq = TencentQuoteProvider.ParseKlinePayload(goldEtfId, "sh518880", ChartPeriod.Daily, txQfqDayJson);
+        Assert.True(txQfq.IsSupported);
+        Assert.Equal(2, txQfq.Bars.Count);
+        Assert.Equal(7.411m, txQfq.Bars[1].Close);
+    }
+
+    [Fact]
+    public async Task Aggregator_Kline_FallsBackToTencentWhenEastmoneyFails()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 1, 15, 10, 0, TimeSpan.FromHours(8)));
+        var hstech = DefaultPresets.CreateDefaultWatchlist()[0];
+
+        var emEmpty = new StubKlineProvider("Eastmoney", new KlineSeries
+        {
+            InstrumentId = hstech.Id,
+            Period = ChartPeriod.Weekly,
+            Source = "Eastmoney",
+            IsSupported = false,
+            StatusMessage = "empty"
+        });
+        var txValid = new StubKlineProvider("Tencent", new KlineSeries
+        {
+            InstrumentId = hstech.Id,
+            Period = ChartPeriod.Weekly,
+            Bars =
+            [
+                new KlineBar(new DateOnly(2026, 11, 27), 3443.76m, 3637.88m, 3648.74m, 3367.15m),
+                new KlineBar(new DateOnly(2026, 12, 1), 3679.48m, 3587.07m, 3686.18m, 3567.29m)
+            ],
+            Source = "Tencent",
+            IsSupported = true
+        });
+
+        var agg = new QuoteAggregatorService([emEmpty, txValid], clock, new NullLogger())
+        {
+            PrimaryProviderName = "Eastmoney"
+        };
+
+        var result = await agg.GetKlineAsync(hstech, ChartPeriod.Weekly);
+        Assert.True(result.IsSupported);
+        Assert.Equal("Tencent", result.Source);
+        Assert.Equal(2, result.Bars.Count);
+    }
+
+    private sealed class StubKlineProvider(string name, KlineSeries series) : IQuoteProvider
+    {
+        public string Name => name;
+        public ProviderCapabilities Capabilities => ProviderCapabilities.Kline;
+        public Task<IReadOnlyDictionary<InstrumentId, Quote>> GetQuotesAsync(IReadOnlyList<Instrument> instruments, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<InstrumentId, Quote>>(new Dictionary<InstrumentId, Quote>());
+        public Task<IReadOnlyList<SearchResultItem>> SearchAsync(string query, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<SearchResultItem>>(Array.Empty<SearchResultItem>());
+        public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new IntradaySeries { InstrumentId = instrument.Id, Source = Name, IsSupported = false });
+        public Task<KlineSeries> GetKlineAsync(Instrument instrument, ChartPeriod period, int count = 80, CancellationToken cancellationToken = default) =>
+            Task.FromResult(series);
+    }
+
     private sealed class StubIntradayProvider(string name, IntradaySeries series) : IQuoteProvider
     {
         public string Name => name;

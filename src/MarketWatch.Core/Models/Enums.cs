@@ -88,7 +88,16 @@ public enum ProviderCapabilities
     Search = 1 << 1,
     IntradayHk = 1 << 2,
     IntradayCn = 1 << 3,
-    IntradayUs = 1 << 4
+    IntradayUs = 1 << 4,
+    Kline = 1 << 5
+}
+
+public enum ChartPeriod
+{
+    Intraday,
+    Daily,
+    Weekly,
+    Monthly
 }
 
 public enum CalendarCoverageStatus

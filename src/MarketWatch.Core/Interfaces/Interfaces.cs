@@ -24,6 +24,20 @@ public interface IQuoteProvider
     Task<IntradaySeries> GetIntradayAsync(
         Instrument instrument,
         CancellationToken cancellationToken = default);
+
+    Task<KlineSeries> GetKlineAsync(
+        Instrument instrument,
+        ChartPeriod period,
+        int count = 80,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new KlineSeries
+        {
+            InstrumentId = instrument.Id,
+            Period = period,
+            Source = Name,
+            IsSupported = false,
+            StatusMessage = "当前数据源不支持 K 线数据"
+        });
 }
 
 public sealed record ProviderHealthSnapshot(
@@ -55,6 +69,20 @@ public interface IQuoteAggregator
     Task<IntradaySeries> GetIntradayAsync(
         Instrument instrument,
         CancellationToken cancellationToken = default);
+
+    Task<KlineSeries> GetKlineAsync(
+        Instrument instrument,
+        ChartPeriod period,
+        int count = 80,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new KlineSeries
+        {
+            InstrumentId = instrument.Id,
+            Period = period,
+            Source = "无",
+            IsSupported = false,
+            StatusMessage = "当前数据源暂不支持 K 线数据"
+        });
 
     IReadOnlyList<ProviderHealthSnapshot> GetProviderHealthSnapshots();
 }
