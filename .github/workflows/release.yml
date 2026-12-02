@@ -110,6 +110,6 @@ jobs:
           $sorted = $releases | Where-Object { $_.tag_name -match '^v(\d+)\.(\d+)\.(\d+)$' } | Sort-Object { [version]($_.tag_name.TrimStart('v')) } -Descending
           $toDelete = $sorted | Select-Object -Skip 3
           foreach ($rel in $toDelete) {
+            # Delete only the GitHub Release (and its binary assets), preserving Git tags so CHANGELOG & retained Release compare links stay valid.
             Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:REPO/releases/$($rel.id)" -Headers $headers
-            try { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:REPO/git/refs/tags/$($rel.tag_name)" -Headers $headers } catch {}
           }

@@ -256,6 +256,15 @@ public static class FundSwingCalculator
                 continue;
 
             var est = CalculateActiveFundEstimate(fund, quotes, todayChinaDate);
+            var hasTodayOfficialNav = est.IsOfficialNavConfirmedForLatestQuoteDay
+                                      && est.OfficialConfirmedNavDate.HasValue
+                                      && est.OfficialConfirmedNavDate.Value >= todayChinaDate;
+            var hasTodayHoldingQuote = est.PricedHoldingsCount > 0
+                                       && est.LatestQuoteTime.HasValue
+                                       && ChinaTimeHelper.GetChinaDate(est.LatestQuoteTime.Value) >= todayChinaDate;
+            if (!hasTodayOfficialNav && !hasTodayHoldingQuote)
+                continue;
+
             if (est.Swing.Signal == SwingSignalState.None)
                 continue;
 
@@ -299,11 +308,31 @@ public static class FundSwingCalculator
         ActiveFundConfig fund,
         IReadOnlyList<FundNavHistoryPoint> navHistory,
         ChartPeriod period,
-        int maxBars = 80)
+        int maxBars = 80,
+        bool isTruncatedFallback = false)
     {
         var code = string.IsNullOrWhiteSpace(fund.FundCode) ? fund.Id : fund.FundCode.Trim();
         var syntheticId = new InstrumentId(Market.CN, AssetType.Etf, "FUND" + code);
         var effectivePeriod = period == ChartPeriod.Intraday ? ChartPeriod.Daily : period;
+
+        if (isTruncatedFallback && effectivePeriod != ChartPeriod.Daily)
+        {
+            var periodLabel = effectivePeriod switch
+            {
+                ChartPeriod.Weekly => "净值周K",
+                ChartPeriod.Monthly => "净值月K",
+                ChartPeriod.Yearly => "净值年K",
+                _ => "净值K线"
+            };
+            return new KlineSeries
+            {
+                InstrumentId = syntheticId,
+                Period = effectivePeriod,
+                Source = "Eastmoney",
+                IsSupported = false,
+                StatusMessage = $"完整历史净值接口暂不可用（当前仅获取到近20日净值），暂不生成{periodLabel}以免失真；请点击刷新重试或切换至日K查看"
+            };
+        }
 
         if (navHistory.Count == 0)
         {

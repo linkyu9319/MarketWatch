@@ -847,6 +847,224 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
             return Task.CompletedTask;
         });
 
+    [Fact]
+    public void EvaluateSwingClosingHits_DoesNotFireActiveFundAlertWithoutTodaysQuotesOrOfficialNav()
+    {
+        var today = new DateOnly(2026, 12, 2);
+        var settings = DefaultPresets.CreateDefaultSettings();
+        settings.Watchlist.Clear();
+
+        var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+        fund.AnchorNav = 1.6000m;
+        fund.SellThresholdPercent = 6.0m;
+        fund.LastConfirmedNav = 1.7500m; // +9.38% vs anchor -> already above +6% yesterday
+        fund.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+        fund.LastConfirmedChangePercent = 1.20m;
+        settings.ActiveFunds.Add(fund);
+
+        // Case A: Empty quotes today -> must NOT fire closing sell alert from yesterday's LastConfirmedNav
+        var emptyHits = FundSwingCalculator.EvaluateSwingClosingHits(settings, new Dictionary<InstrumentId, Quote>(), today);
+        Assert.Empty(emptyHits);
+
+        // Case B: All holding quotes are stale -> must NOT fire
+        var staleTime = new DateTimeOffset(2026, 12, 2, 14, 40, 0, TimeSpan.FromHours(8));
+        var staleQuotes = fund.Holdings.ToDictionary(
+            h => h.InstrumentId,
+            h => MakeQuote(h.InstrumentId, h.Name, 100m, 1.0m, staleTime) with { DelayStatus = DelayStatus.Stale });
+        Assert.Empty(FundSwingCalculator.EvaluateSwingClosingHits(settings, staleQuotes, today));
+
+        // Case C: Quotes exist but are from yesterday (2026-12-01) -> must NOT fire on 2026-12-02
+        var yesterdayTime = new DateTimeOffset(2026, 12, 1, 15, 0, 0, TimeSpan.FromHours(8));
+        var yesterdayQuotes = fund.Holdings.ToDictionary(
+            h => h.InstrumentId,
+            h => MakeQuote(h.InstrumentId, h.Name, 100m, 1.5m, yesterdayTime));
+        Assert.Empty(FundSwingCalculator.EvaluateSwingClosingHits(settings, yesterdayQuotes, today));
+
+        // Case D: Fresh today quotes (2026-12-02 14:40) -> MUST fire SellZone
+        var todayTime = new DateTimeOffset(2026, 12, 2, 14, 40, 0, TimeSpan.FromHours(8));
+        var todayQuotes = fund.Holdings.ToDictionary(
+            h => h.InstrumentId,
+            h => MakeQuote(h.InstrumentId, h.Name, 100m, 0.5m, todayTime));
+        var todayHit = Assert.Single(FundSwingCalculator.EvaluateSwingClosingHits(settings, todayQuotes, today));
+        Assert.Equal(SwingSignalState.SellZone, todayHit.Signal);
+
+        // Case E: Empty quotes, but today's official NAV (2026-12-02) is already confirmed -> MUST fire SellZone
+        fund.LastConfirmedNavDate = today;
+        var officialHit = Assert.Single(FundSwingCalculator.EvaluateSwingClosingHits(settings, new Dictionary<InstrumentId, Quote>(), today));
+        Assert.Equal(SwingSignalState.SellZone, officialHit.Signal);
+    }
+
+    [Fact]
+    public async Task Coordinator_IgnoresStaleOfficialNavAndFullSyncResult_WhenFundCodeChangesMidFlight()
+    {
+        var dir = Directory.CreateTempSubdirectory("mw-fundcode-race-");
+        try
+        {
+            var clock = new FakeClock(new DateTimeOffset(2026, 12, 2, 20, 0, 0, TimeSpan.FromHours(8)));
+            var logger = new NullLogger();
+            var calendar = new TradingCalendarService();
+            var settingsStore = new JsonSettingsStore(logger, dir.FullName);
+            var historyStore = new JsonHistoryStore(logger, dir.FullName);
+            var desktop = new ControllableDesktop();
+            var provider = new RecordingQuoteProvider(id => MakeQuote(id, id.Code, 100m, 0.5m, clock.UtcNow));
+            var agg = new QuoteAggregatorService([provider], clock, logger);
+
+            var initial = DefaultPresets.CreateDefaultSettings();
+            var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+            fund.Id = "fund-slot-1";
+            fund.FundCode = "016530";
+            fund.LastConfirmedNav = 1.7800m;
+            fund.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+            initial.ActiveFunds.Add(fund);
+            await settingsStore.SaveAsync(initial);
+
+            var gatedFundSvc = new GatedFundDataService();
+            using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger, gatedFundSvc);
+            await coordinator.InitializeAsync();
+
+            // 1. Start official NAV sync for 016530 and pause mid-request
+            var navSyncTask = coordinator.SyncActiveFundsOfficialNavAsync(force: true);
+            await gatedFundSvc.NavCallStarted.Task;
+
+            // User changes the same fund slot (fund-slot-1) to 000217 while 016530's NAV request is in flight
+            await coordinator.UpdateSettingsAsync(s =>
+            {
+                var f = s.ActiveFunds[0];
+                f.FundCode = "000217";
+                f.Name = "华安黄金ETF联接C";
+                f.LastConfirmedNav = 2.6159m;
+                f.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+                f.LastConfirmedChangePercent = -0.67m;
+            });
+
+            // Release old 016530 official NAV response -> MUST be ignored, never written onto 000217!
+            gatedFundSvc.NavGate.SetResult(new FundOfficialNavInfo("016530", "鹏华碳中和主题混合A", 1.8888m, new DateOnly(2026, 12, 2), 3.21m));
+            var updatedCount = await navSyncTask;
+
+            Assert.Equal(0, updatedCount);
+            Assert.Equal("000217", coordinator.Settings.ActiveFunds[0].FundCode);
+            Assert.Equal(2.6159m, coordinator.Settings.ActiveFunds[0].LastConfirmedNav);
+            Assert.Equal(new DateOnly(2026, 12, 1), coordinator.Settings.ActiveFunds[0].LastConfirmedNavDate);
+
+            // 2. Start full sync for 000217 and pause mid-request; user switches code back to 016530
+            var fullSyncTask = coordinator.SyncActiveFundFullAsync("fund-slot-1");
+            await gatedFundSvc.ProfileCallStarted.Task;
+
+            await coordinator.UpdateSettingsAsync(s =>
+            {
+                var f = s.ActiveFunds[0];
+                f.FundCode = "016530";
+                f.Name = "鹏华碳中和主题混合A";
+                f.LastConfirmedNav = 1.7900m;
+            });
+
+            gatedFundSvc.ProfileGate.SetResult(new FundOfficialProfile(
+                "000217",
+                "华安黄金ETF联接C",
+                2.7000m,
+                new DateOnly(2026, 12, 2),
+                1.50m,
+                0.9253m,
+                "2026-09-30",
+                [FundSwingCalculator.CreateHoldingFromCode("518880", "黄金ETF华安", 92.53m)],
+                IsEtfFeeder: true));
+            await fullSyncTask;
+
+            Assert.Equal("016530", coordinator.Settings.ActiveFunds[0].FundCode);
+            Assert.Equal("鹏华碳中和主题混合A", coordinator.Settings.ActiveFunds[0].Name);
+            Assert.Equal(1.7900m, coordinator.Settings.ActiveFunds[0].LastConfirmedNav);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FundNavKline_TruncatedLsjzFallback_AllowsDailyButRejectsYearlyMonthlyWeekly_AndDoesNotCacheTruncated()
+    {
+        var dir = Directory.CreateTempSubdirectory("mw-lsjz-fallback-");
+        try
+        {
+            var clock = new FakeClock(new DateTimeOffset(2026, 12, 2, 14, 30, 0, TimeSpan.FromHours(8)));
+            var logger = new NullLogger();
+            var calendar = new TradingCalendarService();
+            var settingsStore = new JsonSettingsStore(logger, dir.FullName);
+            var historyStore = new JsonHistoryStore(logger, dir.FullName);
+            var desktop = new ControllableDesktop();
+            var provider = new RecordingQuoteProvider(id => MakeQuote(id, id.Code, 100m, 0.5m, clock.UtcNow));
+            var agg = new QuoteAggregatorService([provider], clock, logger);
+
+            var lsjzRows = string.Join(",", Enumerable.Range(0, 20).Select(i =>
+            {
+                var d = new DateOnly(2026, 11, 5).AddDays(i);
+                var nav = (1.6000m + i * 0.01m).ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+                return $"{{\"FSRQ\":\"{d:yyyy-MM-dd}\",\"DWJZ\":\"{nav}\",\"JZZZL\":\"0.50\"}}";
+            }));
+            var lsjzJson = $"{{\"Data\":{{\"LSJZList\":[{lsjzRows}]}}}}";
+
+            var t2025a = new DateTimeOffset(2025, 1, 2, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+            var t2025b = new DateTimeOffset(2025, 12, 31, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+            var t2026a = new DateTimeOffset(2026, 1, 5, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+            var t2026b = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+            var fullPingzhongJs = $$"""
+            var Data_netWorthTrend = [{"x":{{t2025a}},"y":1.2000},{"x":{{t2025b}},"y":1.5000},{"x":{{t2026a}},"y":1.5200},{"x":{{t2026b}},"y":1.7832}];
+            """;
+
+            var failPingzhong = true;
+            using var httpClient = new HttpClient(new StubHttpMessageHandler(req =>
+            {
+                var uri = req.RequestUri!.ToString();
+                if (uri.Contains("pingzhongdata"))
+                {
+                    return failPingzhong
+                        ? new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                        : new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(fullPingzhongJs) };
+                }
+                if (uri.Contains("lsjz"))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(lsjzJson) };
+                }
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            }));
+
+            var fundSvc = new EastmoneyFundDataService(httpClient, logger);
+            using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger, fundSvc);
+            await coordinator.InitializeAsync();
+
+            var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+
+            // When pingzhongdata fails and falls back to 20-day lsjz:
+            // Yearly / Monthly / Weekly MUST NOT draw 20 days as a full year/month/week candle!
+            var yearlyDegraded = await coordinator.GetActiveFundNavKlineAsync(fund, ChartPeriod.Yearly);
+            Assert.False(yearlyDegraded.IsSupported);
+            Assert.Contains("近20日", yearlyDegraded.StatusMessage);
+
+            var monthlyDegraded = await coordinator.GetActiveFundNavKlineAsync(fund, ChartPeriod.Monthly);
+            Assert.False(monthlyDegraded.IsSupported);
+
+            var weeklyDegraded = await coordinator.GetActiveFundNavKlineAsync(fund, ChartPeriod.Weekly);
+            Assert.False(weeklyDegraded.IsSupported);
+
+            // Daily K-line CAN still legitimately display the recent 20 trading days
+            var dailyDegraded = await coordinator.GetActiveFundNavKlineAsync(fund, ChartPeriod.Daily);
+            Assert.True(dailyDegraded.IsSupported);
+            Assert.Equal(20, dailyDegraded.Bars.Count);
+
+            // Once pingzhongdata recovers, switching to Yearly (even without forceRefresh) must immediately fetch full history (truncated fallback was NOT cached!)
+            failPingzhong = false;
+            var yearlyRecovered = await coordinator.GetActiveFundNavKlineAsync(fund, ChartPeriod.Yearly, forceRefresh: false);
+            Assert.True(yearlyRecovered.IsSupported);
+            Assert.Equal(2, yearlyRecovered.Bars.Count);
+            Assert.Equal(new DateOnly(2025, 12, 31), yearlyRecovered.Bars[0].Date);
+            Assert.Equal(new DateOnly(2026, 12, 1), yearlyRecovered.Bars[1].Date);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     private static Quote MakeQuote(InstrumentId id, string name, decimal price, decimal pct, DateTimeOffset ts) => new()
     {
         InstrumentId = id,
@@ -1009,6 +1227,32 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
             SecondCallStarted.TrySetResult(true);
             return Gate2.Task;
         }
+    }
+
+    private sealed class GatedFundDataService : IFundDataService
+    {
+        public TaskCompletionSource<bool> NavCallStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<FundOfficialNavInfo?> NavGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> ProfileCallStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<FundOfficialProfile> ProfileGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<FundOfficialProfile> FetchFundProfileAsync(string fundCode, CancellationToken cancellationToken = default)
+        {
+            ProfileCallStarted.TrySetResult(true);
+            return ProfileGate.Task;
+        }
+
+        public Task<FundOfficialNavInfo?> FetchLatestOfficialNavAsync(string fundCode, CancellationToken cancellationToken = default)
+        {
+            NavCallStarted.TrySetResult(true);
+            return NavGate.Task;
+        }
+    }
+
+    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
     }
 }
 #endif

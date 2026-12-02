@@ -162,4 +162,6 @@ public interface IFundDataService
     Task<FundOfficialNavInfo?> FetchLatestOfficialNavAsync(string fundCode, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FundNavHistoryPoint>> FetchHistoricalNavAsync(string fundCode, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<FundNavHistoryPoint>>(Array.Empty<FundNavHistoryPoint>());
+    async Task<FundNavHistoryResult> FetchHistoricalNavSeriesAsync(string fundCode, CancellationToken cancellationToken = default) =>
+        new(await FetchHistoricalNavAsync(fundCode, cancellationToken).ConfigureAwait(false), IsTruncatedFallback: false);
 }

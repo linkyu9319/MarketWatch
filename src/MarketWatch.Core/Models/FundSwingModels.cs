@@ -146,6 +146,11 @@ public sealed record FundNavHistoryPoint(
     decimal Nav,
     decimal? DailyReturnPercent = null);
 
+public sealed record FundNavHistoryResult(
+    IReadOnlyList<FundNavHistoryPoint> Points,
+    bool IsTruncatedFallback = false,
+    string? FallbackNotice = null);
+
 public sealed record SwingEvaluation(
     decimal? CumulativePercent,
     SwingSignalState Signal,

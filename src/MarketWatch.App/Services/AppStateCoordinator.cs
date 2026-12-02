@@ -544,14 +544,19 @@ public sealed class AppStateCoordinator : IDisposable
         if (!FundSwingCalculator.IsValidSixDigitFundCode(target.FundCode))
             throw new InvalidOperationException($"基金「{target.Name}」未配置 6 位数字基金代码，无法自动同步官方持仓与净值。");
 
-        var profile = await FetchFundProfileAsync(target.FundCode, cancellationToken).ConfigureAwait(false);
+        var requestedCode = target.FundCode.Trim();
+        var profile = await FetchFundProfileAsync(requestedCode, cancellationToken).ConfigureAwait(false);
         var nowUtc = _clock.UtcNow;
+        var applied = false;
 
         await UpdateSettingsAsync(s =>
         {
             var existing = s.ActiveFunds.FirstOrDefault(f => f.Id == fundId);
-            if (existing is null)
+            if (existing is null ||
+                !string.Equals(existing.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase))
+            {
                 return;
+            }
 
             if (!string.IsNullOrWhiteSpace(profile.Name))
                 existing.Name = profile.Name;
@@ -569,9 +574,17 @@ public sealed class AppStateCoordinator : IDisposable
             if (profile.TopHoldings.Count > 0)
                 existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
             existing.LastSyncedAt = nowUtc;
+            applied = true;
         }, triggerImmediateRefresh: true).ConfigureAwait(false);
 
-        _logger.Info("FundSync", $"Full synced active fund {profile.Name} ({profile.FundCode}): {profile.TopHoldings.Count} holdings, nav={profile.LatestNav?.ToString("0.0000") ?? "--"} ({profile.LatestNavDate?.ToString("yyyy-MM-dd") ?? "--"}).");
+        if (applied)
+        {
+            _logger.Info("FundSync", $"Full synced active fund {profile.Name} ({profile.FundCode}): {profile.TopHoldings.Count} holdings, nav={profile.LatestNav?.ToString("0.0000") ?? "--"} ({profile.LatestNavDate?.ToString("yyyy-MM-dd") ?? "--"}).");
+        }
+        else
+        {
+            _logger.Warn("FundSync", $"Skipped applying stale full sync for fundId={fundId} (requested code {requestedCode} no longer matches current settings).");
+        }
         return profile;
     }
 
@@ -604,16 +617,19 @@ public sealed class AppStateCoordinator : IDisposable
             if (!force && !ShouldAutoSyncFundNav(candidates, chinaNow, today))
                 return 0;
 
-            var fetched = new Dictionary<string, FundOfficialNavInfo>(StringComparer.Ordinal);
+            var fetched = new Dictionary<string, (string RequestedCode, FundOfficialNavInfo Info)>(StringComparer.Ordinal);
             foreach (var fund in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var navInfo = await _fundDataService.FetchLatestOfficialNavAsync(fund.FundCode, cancellationToken).ConfigureAwait(false);
-                    if (navInfo is not null && navInfo.LatestNav is > 0m)
+                    var requestedCode = fund.FundCode.Trim();
+                    var navInfo = await _fundDataService.FetchLatestOfficialNavAsync(requestedCode, cancellationToken).ConfigureAwait(false);
+                    if (navInfo is not null &&
+                        navInfo.LatestNav is > 0m &&
+                        string.Equals(navInfo.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase))
                     {
-                        fetched[fund.Id] = navInfo;
+                        fetched[fund.Id] = (requestedCode, navInfo);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -641,9 +657,12 @@ public sealed class AppStateCoordinator : IDisposable
             {
                 foreach (var existing in _settings.ActiveFunds)
                 {
-                    if (!fetched.TryGetValue(existing.Id, out var info))
+                    if (!fetched.TryGetValue(existing.Id, out var entry))
+                        continue;
+                    if (!string.Equals(existing.FundCode.Trim(), entry.RequestedCode, StringComparison.OrdinalIgnoreCase))
                         continue;
 
+                    var info = entry.Info;
                     var navChanged = existing.LastConfirmedNav != info.LatestNav
                                      || existing.LastConfirmedNavDate != info.LatestNavDate
                                      || existing.LastConfirmedChangePercent != info.LatestChangePercent;
@@ -662,9 +681,12 @@ public sealed class AppStateCoordinator : IDisposable
             {
                 foreach (var existing in s.ActiveFunds)
                 {
-                    if (!fetched.TryGetValue(existing.Id, out var info))
+                    if (!fetched.TryGetValue(existing.Id, out var entry))
+                        continue;
+                    if (!string.Equals(existing.FundCode.Trim(), entry.RequestedCode, StringComparison.OrdinalIgnoreCase))
                         continue;
 
+                    var info = entry.Info;
                     var navChanged = existing.LastConfirmedNav != info.LatestNav
                                      || existing.LastConfirmedNavDate != info.LatestNavDate
                                      || existing.LastConfirmedChangePercent != info.LatestChangePercent;
@@ -946,6 +968,7 @@ public sealed class AppStateCoordinator : IDisposable
 
         var nowUtc = _clock.UtcNow;
         IReadOnlyList<FundNavHistoryPoint> history;
+        var isTruncatedFallback = false;
         if (!forceRefresh &&
             _fundNavHistoryCache.TryGetValue(code, out var cached) &&
             nowUtc - cached.FetchedUtc < TimeSpan.FromMinutes(15) &&
@@ -955,14 +978,17 @@ public sealed class AppStateCoordinator : IDisposable
         }
         else
         {
-            history = await _fundDataService.FetchHistoricalNavAsync(code, ct).ConfigureAwait(false);
-            if (history.Count > 0)
+            var navResult = await _fundDataService.FetchHistoricalNavSeriesAsync(code, ct).ConfigureAwait(false);
+            history = navResult.Points;
+            isTruncatedFallback = navResult.IsTruncatedFallback;
+            // Only cache full pingzhongdata history; never pin truncated 20-day lsjz fallback for 15 minutes
+            if (!isTruncatedFallback && history.Count > 0)
             {
                 _fundNavHistoryCache[code] = (nowUtc, history);
             }
         }
 
-        return FundSwingCalculator.BuildFundNavKlineSeries(fund, history, period, count);
+        return FundSwingCalculator.BuildFundNavKlineSeries(fund, history, period, count, isTruncatedFallback);
     }
 
     public IReadOnlyList<ProviderHealthSnapshot> GetProviderHealth() =>

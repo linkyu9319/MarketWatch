@@ -117,9 +117,15 @@ public sealed class EastmoneyFundDataService : IFundDataService
 
     public async Task<IReadOnlyList<FundNavHistoryPoint>> FetchHistoricalNavAsync(string fundCode, CancellationToken cancellationToken = default)
     {
+        var result = await FetchHistoricalNavSeriesAsync(fundCode, cancellationToken).ConfigureAwait(false);
+        return result.Points;
+    }
+
+    public async Task<FundNavHistoryResult> FetchHistoricalNavSeriesAsync(string fundCode, CancellationToken cancellationToken = default)
+    {
         var code = (fundCode ?? string.Empty).Trim();
         if (!FundSwingCalculator.IsValidSixDigitFundCode(code))
-            return Array.Empty<FundNavHistoryPoint>();
+            return new FundNavHistoryResult(Array.Empty<FundNavHistoryPoint>());
 
         try
         {
@@ -127,7 +133,7 @@ public sealed class EastmoneyFundDataService : IFundDataService
             var js = await GetStringAsync(url, "https://fund.eastmoney.com/", cancellationToken).ConfigureAwait(false);
             var parsed = ParsePingzhongNetWorthTrend(js);
             if (parsed.Count > 0)
-                return parsed;
+                return new FundNavHistoryResult(parsed, IsTruncatedFallback: false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -138,12 +144,16 @@ public sealed class EastmoneyFundDataService : IFundDataService
             _logger.Warn("FundApi", $"FetchHistoricalNav pingzhongdata({code}) failed: {ex.Message}");
         }
 
-        // Fallback to recent 20-day lsjz official table
+        // Fallback to recent 20-day lsjz official table (marked truncated so Weekly/Monthly/Yearly K-lines never misrepresent 20 days as full periods)
         try
         {
             var url = $"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex=1&pageSize=20";
             var json = await GetStringAsync(url, WebF10Referer, cancellationToken).ConfigureAwait(false);
-            return ParseLsjzHistory(json);
+            var recent = ParseLsjzHistory(json);
+            return new FundNavHistoryResult(
+                recent,
+                IsTruncatedFallback: true,
+                FallbackNotice: "仅获取到近20日官方净值（降级接口）");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -152,7 +162,7 @@ public sealed class EastmoneyFundDataService : IFundDataService
         catch (Exception ex)
         {
             _logger.Warn("FundApi", $"FetchHistoricalNav lsjz fallback({code}) failed: {ex.Message}");
-            return Array.Empty<FundNavHistoryPoint>();
+            return new FundNavHistoryResult(Array.Empty<FundNavHistoryPoint>(), IsTruncatedFallback: true);
         }
     }
 
