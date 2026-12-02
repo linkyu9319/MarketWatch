@@ -523,10 +523,10 @@ public static class FundSwingCalculator
             };
         }
 
-        // Standard 6-digit A-share / ETF / BSE code (6xx/688/5xx -> SH, 8xx/4xx/92x -> BJ, 0xx/3xx/15x/16x -> SZ)
+        // Standard 6-digit A/B-share / ETF / BSE code (6xx/5xx/900xxx -> SH, 8xx/4xx/92x -> BJ, 0xx/2xx/3xx/15x/16x -> SZ)
         if (trimmed.Length == 6 && trimmed.All(char.IsDigit))
         {
-            var isSh = trimmed.StartsWith('6') || trimmed.StartsWith('5');
+            var isSh = trimmed.StartsWith('6') || trimmed.StartsWith('5') || trimmed.StartsWith("900");
             var isBj = !isSh && (trimmed.StartsWith('8') || trimmed.StartsWith('4') || trimmed.StartsWith("92"));
             var prefix = isSh ? "SH" : (isBj ? "BJ" : "SZ");
             var emPrefix = isSh ? "1" : "0";
@@ -579,6 +579,7 @@ public static class FundSwingCalculator
         Name = "鹏华碳中和主题混合A",
         FundCode = "016530",
         PositionFactor = 0.9491m,
+        IsEtfFeeder = false,
         HoldingsReportDate = "2026-09-30",
         IsEnabled = true,
         ShowInMiniWindow = true,
@@ -605,6 +606,7 @@ public static class FundSwingCalculator
         Name = "华安黄金ETF联接C",
         FundCode = "000217",
         PositionFactor = 0.9253m,
+        IsEtfFeeder = true,
         HoldingsReportDate = "2026-09-30",
         IsEnabled = true,
         ShowInMiniWindow = true,

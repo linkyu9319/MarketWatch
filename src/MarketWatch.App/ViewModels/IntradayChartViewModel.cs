@@ -10,6 +10,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
 {
     private readonly AppStateCoordinator _coordinator;
     private CancellationTokenSource? _loadCts;
+    private int _loadGeneration;
 
     [ObservableProperty] private Instrument? _currentInstrument;
     [ObservableProperty] private ActiveFundConfig? _currentActiveFund;
@@ -46,6 +47,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
 
     public void Clear()
     {
+        Interlocked.Increment(ref _loadGeneration);
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -66,6 +68,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
 
     public async Task LoadForInstrumentAsync(Instrument? instrument)
     {
+        var generation = Interlocked.Increment(ref _loadGeneration);
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -78,6 +81,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         {
             Title = $"{GetPeriodLabel(SelectedPeriod, isFund: false)}走势";
             Subtitle = "";
+            IsLoading = false;
             HasChartData = false;
             EmptyOrNoticeText = "请选择一只自选标的。";
             CurrentSeries = null;
@@ -100,11 +104,11 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         {
             if (period == ChartPeriod.Intraday)
             {
-                await LoadIntradayCoreAsync(instrument, ct);
+                await LoadIntradayCoreAsync(instrument, generation, ct);
             }
             else
             {
-                await LoadKlineCoreAsync(instrument, period, ct);
+                await LoadKlineCoreAsync(instrument, period, generation, ct);
             }
         }
         catch (OperationCanceledException)
@@ -113,6 +117,9 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            if (generation != Volatile.Read(ref _loadGeneration))
+                return;
+
             HasChartData = false;
             Subtitle = "加载失败";
             EmptyOrNoticeText = $"{periodLabel}数据请求失败：{ex.Message}";
@@ -123,12 +130,16 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         }
         finally
         {
-            IsLoading = false;
+            if (generation == Volatile.Read(ref _loadGeneration))
+            {
+                IsLoading = false;
+            }
         }
     }
 
     public async Task LoadForActiveFundAsync(ActiveFundConfig? fund, bool forceRefresh = false)
     {
+        var generation = Interlocked.Increment(ref _loadGeneration);
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -141,6 +152,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         {
             Title = "基金净值 K 线";
             Subtitle = "";
+            IsLoading = false;
             HasChartData = false;
             EmptyOrNoticeText = "请选择一只基金。";
             CurrentSeries = null;
@@ -167,7 +179,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         try
         {
             var series = await _coordinator.GetActiveFundNavKlineAsync(CurrentActiveFund, period, count: 80, forceRefresh: forceRefresh, ct);
-            if (ct.IsCancellationRequested)
+            if (ct.IsCancellationRequested || generation != Volatile.Read(ref _loadGeneration))
                 return;
 
             CurrentSeries = null;
@@ -180,6 +192,9 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            if (generation != Volatile.Read(ref _loadGeneration))
+                return;
+
             HasChartData = false;
             Subtitle = "加载失败";
             EmptyOrNoticeText = $"历史净值拉取失败：{ex.Message}";
@@ -189,14 +204,17 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         }
         finally
         {
-            IsLoading = false;
+            if (generation == Volatile.Read(ref _loadGeneration))
+            {
+                IsLoading = false;
+            }
         }
     }
 
-    private async Task LoadIntradayCoreAsync(Instrument instrument, CancellationToken ct)
+    private async Task LoadIntradayCoreAsync(Instrument instrument, int generation, CancellationToken ct)
     {
         var series = await _coordinator.GetIntradayAsync(instrument, ct);
-        if (ct.IsCancellationRequested)
+        if (ct.IsCancellationRequested || generation != Volatile.Read(ref _loadGeneration))
             return;
 
         CurrentSeries = series;
@@ -231,10 +249,10 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         ChartDataChanged?.Invoke();
     }
 
-    private async Task LoadKlineCoreAsync(Instrument instrument, ChartPeriod period, CancellationToken ct)
+    private async Task LoadKlineCoreAsync(Instrument instrument, ChartPeriod period, int generation, CancellationToken ct)
     {
         var series = await _coordinator.GetKlineAsync(instrument, period, count: 80, ct);
-        if (ct.IsCancellationRequested)
+        if (ct.IsCancellationRequested || generation != Volatile.Read(ref _loadGeneration))
             return;
 
         CurrentSeries = null;

@@ -12,6 +12,7 @@ public partial class SwingConfigDialog : Window
     private readonly ActiveFundConfig? _activeFund;
     private readonly ActiveFundEstimateResult? _latestFundEstimate;
     private readonly decimal? _originalLastConfirmedNav;
+    private readonly Func<DateOnly> _todayChinaDateProvider;
 
     public decimal? ResultAnchorPrice { get; private set; }
     public decimal? ResultBuyThresholdPercent { get; private set; }
@@ -21,11 +22,12 @@ public partial class SwingConfigDialog : Window
     public decimal? ResultPositionFactor { get; private set; }
     public bool DidLastConfirmedNavChange { get; private set; }
 
-    public SwingConfigDialog(Instrument instrument, Quote? latestQuote)
+    public SwingConfigDialog(Instrument instrument, Quote? latestQuote, Func<DateOnly>? todayChinaDateProvider = null)
     {
         InitializeComponent();
         _isActiveFundMode = false;
         _latestQuote = latestQuote;
+        _todayChinaDateProvider = todayChinaDateProvider ?? (() => ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
 
         TargetText.Text = $"{instrument.Name} ({instrument.DisplayCode})";
         if (latestQuote?.HasPrice == true)
@@ -49,13 +51,14 @@ public partial class SwingConfigDialog : Window
         UpdatePreview();
     }
 
-    public SwingConfigDialog(ActiveFundConfig fund, ActiveFundEstimateResult? latestEstimate)
+    public SwingConfigDialog(ActiveFundConfig fund, ActiveFundEstimateResult? latestEstimate, Func<DateOnly>? todayChinaDateProvider = null)
     {
         InitializeComponent();
         _isActiveFundMode = true;
         _activeFund = fund;
         _latestFundEstimate = latestEstimate;
         _originalLastConfirmedNav = fund.LastConfirmedNav;
+        _todayChinaDateProvider = todayChinaDateProvider ?? (() => ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
 
         Title = "主动基金波段锚点与 7 天持有期";
         AnchorLabelText.Text = "上次买卖基准净值（留空则按当日预估/官方涨跌幅比对阈值）";
@@ -124,7 +127,7 @@ public partial class SwingConfigDialog : Window
 
     private void OnSetTodayClick(object sender, RoutedEventArgs e)
     {
-        LastAddDateBox.Text = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        LastAddDateBox.Text = _todayChinaDateProvider().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 
     private void OnClearDateClick(object sender, RoutedEventArgs e)
@@ -143,7 +146,7 @@ public partial class SwingConfigDialog : Window
     private void UpdatePreview()
     {
         var lines = new List<string>();
-        var today = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow);
+        var today = _todayChinaDateProvider();
 
         TryParseOptionalDecimal(AnchorPriceBox.Text, out var anchor);
         TryParseOptionalDecimal(BuyThresholdBox.Text, out var buyTh);

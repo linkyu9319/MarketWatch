@@ -2,15 +2,20 @@ name: Build and Release MarketWatch
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  build-and-release:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -26,10 +31,11 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          if ($tag -match '^v(\d+\.\d+\.\d+)$') {
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $tag -match '^v(\d+\.\d+\.\d+)$') {
             $ver = $Matches[1]
           } else {
-            $ver = "1.0.0"
+            [xml]$props = Get-Content "Directory.Build.props"
+            $ver = $props.Project.PropertyGroup.Version.Trim()
           }
           "VERSION=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
@@ -39,6 +45,7 @@ jobs:
           dotnet test tests/MarketWatch.Tests/MarketWatch.Tests.csproj -c Release --verbosity normal
 
       - name: Publish Single-File win-x64 EXE
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $ver = "${{ steps.version.outputs.VERSION }}"
@@ -52,10 +59,42 @@ jobs:
             -o publish/win-x64
           Copy-Item "publish/win-x64/MarketWatch.exe" "publish/MarketWatch-$ver-win-x64.exe" -Force
 
+      - name: Extract Release Notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.VERSION }}"
+          $tag = "v$ver"
+          $notes = "## 青菜盯盘（MarketWatch）$tag`n"
+          if (Test-Path "CHANGELOG.md") {
+            $lines = Get-Content -Path "CHANGELOG.md" -Encoding UTF8
+            $inSection = $false
+            $buf = New-Object System.Collections.Generic.List[string]
+            foreach ($line in $lines) {
+              if ($line -match "^##\s+$([regex]::Escape($tag))\b") {
+                $inSection = $true
+                continue
+              }
+              if ($inSection -and $line -match '^##\s+v\d+\.\d+\.\d+') {
+                break
+              }
+              if ($inSection) {
+                $buf.Add($line)
+              }
+            }
+            $extracted = ($buf -join "`n").Trim()
+            if ($extracted.Length -gt 0) {
+              $notes = "## 青菜盯盘（MarketWatch）$tag`n`n$extracted`n"
+            }
+          }
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "release-notes.md"), $notes, [System.Text.UTF8Encoding]::new($false))
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: 青菜盯盘 v${{ steps.version.outputs.VERSION }}
+          body_path: release-notes.md
           generate_release_notes: false
           files: publish/MarketWatch-${{ steps.version.outputs.VERSION }}-win-x64.exe
 

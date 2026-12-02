@@ -90,7 +90,8 @@ public sealed class EastmoneyFundDataService : IFundDataService
             baseInfo?.LatestChangePercent,
             positionRatio,
             reportDate,
-            holdings);
+            holdings,
+            isEtfFeeder);
     }
 
     public async Task<FundOfficialNavInfo?> FetchLatestOfficialNavAsync(string fundCode, CancellationToken cancellationToken = default)

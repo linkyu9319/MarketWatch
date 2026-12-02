@@ -418,6 +418,9 @@ public sealed class AppStateCoordinator : IDisposable
         }
     }
 
+    public DateOnly GetTodayChinaDate() => ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
+    public DateTimeOffset UtcNow => _clock.UtcNow;
+
     public Quote? GetLatestQuote(InstrumentId id) =>
         _latestQuotes.TryGetValue(id, out var q) ? q : null;
 
@@ -494,6 +497,7 @@ public sealed class AppStateCoordinator : IDisposable
                     existing.LastConfirmedNavDate = profile.LatestNavDate.Value;
                 if (profile.LatestChangePercent.HasValue)
                     existing.LastConfirmedChangePercent = profile.LatestChangePercent.Value;
+                existing.IsEtfFeeder = profile.IsEtfFeeder;
                 if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
                     existing.HoldingsReportDate = profile.HoldingsReportDate;
                 existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
@@ -513,6 +517,7 @@ public sealed class AppStateCoordinator : IDisposable
                     LastConfirmedNav = profile.LatestNav,
                     LastConfirmedNavDate = profile.LatestNavDate,
                     LastConfirmedChangePercent = profile.LatestChangePercent,
+                    IsEtfFeeder = profile.IsEtfFeeder,
                     HoldingsReportDate = profile.HoldingsReportDate,
                     LastSyncedAt = nowUtc,
                     Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList()
@@ -558,6 +563,7 @@ public sealed class AppStateCoordinator : IDisposable
                 existing.LastConfirmedNavDate = profile.LatestNavDate.Value;
             if (profile.LatestChangePercent.HasValue)
                 existing.LastConfirmedChangePercent = profile.LatestChangePercent.Value;
+            existing.IsEtfFeeder = profile.IsEtfFeeder;
             if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
                 existing.HoldingsReportDate = profile.HoldingsReportDate;
             if (profile.TopHoldings.Count > 0)

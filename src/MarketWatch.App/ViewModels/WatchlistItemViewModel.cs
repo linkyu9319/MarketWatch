@@ -48,7 +48,8 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
     public WatchlistItemViewModel(
         Instrument instrument,
         ThemeManager themeManager,
-        Action<WatchlistItemViewModel, bool>? onMiniWindowToggled = null)
+        Action<WatchlistItemViewModel, bool>? onMiniWindowToggled = null,
+        DateOnly? initialTodayChinaDate = null)
     {
         Instrument = instrument;
         _themeManager = themeManager;
@@ -64,7 +65,7 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
             _ => ""
         };
         _directionBrush = themeManager.GetDirectionBrush(null);
-        RefreshSwingAndFeeBadges();
+        RefreshSwingAndFeeBadges(initialTodayChinaDate);
     }
 
     partial void OnShowInMiniWindowChanged(bool value)

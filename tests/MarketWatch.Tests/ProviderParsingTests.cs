@@ -444,6 +444,70 @@ public sealed class ProviderParsingTests
         Assert.Equal(2, result.Bars.Count);
     }
 
+    [Fact]
+    public void TencentParsers_RejectMismatchedSymbolPayloadWithoutBlindFallback()
+    {
+        const string wrongIntradayJson = """
+        {
+          "code": 0,
+          "data": {
+            "sz399001": {
+              "data": {
+                "date": "20261201",
+                "data": ["0930 10500.00 100", "0931 10510.00 200"]
+              },
+              "qt": {
+                "sz399001": ["51", "深证成指", "399001", "10510.00", "10490.00"]
+              }
+            }
+          }
+        }
+        """;
+        var wrongIntraday = TencentQuoteProvider.ParseIntradayPayload(DefaultPresets.ShCompositeId, "sh000001", wrongIntradayJson);
+        Assert.False(wrongIntraday.IsSupported);
+        Assert.Empty(wrongIntraday.Points);
+
+        const string wrongKlineJson = """
+        {"code":0,"data":{"sz399001":{"day":[
+          ["2026-11-30","10400.00","10490.00","10500.00","10380.00","1000"],
+          ["2026-12-01","10500.00","10510.00","10520.00","10480.00","1200"]
+        ]}}}
+        """;
+        var wrongKline = TencentQuoteProvider.ParseKlinePayload(DefaultPresets.ShCompositeId, "sh000001", ChartPeriod.Daily, wrongKlineJson);
+        Assert.False(wrongKline.IsSupported);
+        Assert.Empty(wrongKline.Bars);
+
+        // Dot-normalized key match (us.HXC vs usHXC) must still succeed
+        var hxcId = new InstrumentId(Market.US, AssetType.Index, "HXC");
+        const string normalizedKlineJson = """
+        {"code":0,"data":{"usHXC":{"day":[
+          ["2026-12-01","5300.00","5401.53","5420.00","5290.00","1000"]
+        ]}}}
+        """;
+        var okKline = TencentQuoteProvider.ParseKlinePayload(hxcId, "us.HXC", ChartPeriod.Daily, normalizedKlineJson);
+        Assert.True(okKline.IsSupported);
+        Assert.Single(okKline.Bars);
+    }
+
+    [Fact]
+    public void ShanghaiBShareAndBeijingExchangeMapping_Resolves900ToShAnd920ToBj()
+    {
+        var shB = FundSwingCalculator.CreateHoldingFromCode("900901", "云赛B股", 5m);
+        Assert.Equal(new InstrumentId(Market.CN, AssetType.Stock, "SH900901"), shB.InstrumentId);
+        Assert.Equal("sh900901", shB.TencentCodeHint);
+        Assert.Equal("1.900901", shB.EastmoneySecIdHint);
+
+        var bj = FundSwingCalculator.CreateHoldingFromCode("920001", "北交测试", 5m);
+        Assert.Equal(new InstrumentId(Market.CN, AssetType.Stock, "BJ920001"), bj.InstrumentId);
+        Assert.Equal("bj920001", bj.TencentCodeHint);
+        Assert.Equal("0.920001", bj.EastmoneySecIdHint);
+
+        var shBInstNoHint = new Instrument { Id = new InstrumentId(Market.CN, AssetType.Stock, "900901"), Name = "云赛B股", DisplayCode = "900901" };
+        var bjInstNoHint = new Instrument { Id = new InstrumentId(Market.CN, AssetType.Stock, "920001"), Name = "北交测试", DisplayCode = "920001" };
+        Assert.Equal("1.900901", EastmoneyQuoteProvider.ResolveEastmoneySecId(shBInstNoHint));
+        Assert.Equal("0.920001", EastmoneyQuoteProvider.ResolveEastmoneySecId(bjInstNoHint));
+    }
+
     private sealed class StubKlineProvider(string name, KlineSeries series) : IQuoteProvider
     {
         public string Name => name;

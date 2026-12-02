@@ -163,11 +163,9 @@ public sealed partial class MiniWindowViewModel : ObservableObject
             CompactItems.Clear();
             foreach (var inst in settings.Watchlist.Where(w => w.ShowInMiniWindow))
             {
-                var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager);
+                var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager, initialTodayChinaDate: today);
                 if (latest.TryGetValue(inst.Id, out var q))
                     vm.ApplyQuote(q, today);
-                else
-                    vm.RefreshSwingAndFeeBadges(today);
                 CompactItems.Add(vm);
             }
             HasCompactItems = CompactItems.Count > 0;

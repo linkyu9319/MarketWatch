@@ -67,7 +67,7 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
             return $"1.{code[2..]}";
         if (code.StartsWith("SZ", StringComparison.OrdinalIgnoreCase) || code.StartsWith("BJ", StringComparison.OrdinalIgnoreCase))
             return $"0.{code[2..]}";
-        return code.StartsWith('6') || code.StartsWith('5') ? $"1.{code}" : $"0.{code}";
+        return code.StartsWith('6') || code.StartsWith('5') || code.StartsWith("900") ? $"1.{code}" : $"0.{code}";
     }
 
     private static string ResolveUsSecId(AssetType assetType, string code)

@@ -69,6 +69,12 @@ public sealed class ActiveFundConfig
     public decimal? LastConfirmedChangePercent { get; set; }
 
     /// <summary>
+    /// Explicit flag indicating whether this fund is an ETF feeder fund (ETF联接基金, from official ETFCODE).
+    /// Null for legacy configs (falls back to single-ETF heuristic).
+    /// </summary>
+    public bool? IsEtfFeeder { get; set; }
+
+    /// <summary>
     /// Quarterly report date of the synced top holdings (e.g., "2026-09-30").
     /// </summary>
     public string? HoldingsReportDate { get; set; }
@@ -107,6 +113,7 @@ public sealed class ActiveFundConfig
         LastConfirmedNav = LastConfirmedNav,
         LastConfirmedNavDate = LastConfirmedNavDate,
         LastConfirmedChangePercent = LastConfirmedChangePercent,
+        IsEtfFeeder = IsEtfFeeder,
         HoldingsReportDate = HoldingsReportDate,
         LastSyncedAt = LastSyncedAt,
         BuyThresholdPercent = BuyThresholdPercent,
@@ -131,7 +138,8 @@ public sealed record FundOfficialProfile(
     decimal? LatestChangePercent,
     decimal? StockPositionRatio,
     string? HoldingsReportDate,
-    IReadOnlyList<FundHolding> TopHoldings);
+    IReadOnlyList<FundHolding> TopHoldings,
+    bool IsEtfFeeder = false);
 
 public sealed record FundNavHistoryPoint(
     DateOnly Date,

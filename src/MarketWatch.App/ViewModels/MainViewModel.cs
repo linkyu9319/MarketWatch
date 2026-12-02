@@ -141,14 +141,10 @@ public sealed partial class MainViewModel : ObservableObject
             _allWatchlistItems.Clear();
             foreach (var inst in settings.Watchlist)
             {
-                var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager, HandleMiniWindowToggled);
+                var vm = new WatchlistItemViewModel(inst.Clone(), _themeManager, HandleMiniWindowToggled, today);
                 if (existingQuotes.TryGetValue(inst.Id, out var q))
                 {
                     vm.ApplyQuote(q, today);
-                }
-                else
-                {
-                    vm.RefreshSwingAndFeeBadges(today);
                 }
                 _allWatchlistItems.Add(vm);
             }

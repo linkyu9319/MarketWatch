@@ -327,7 +327,7 @@ public partial class App : System.Windows.Application
     {
         if (_services is null || _coordinator is null) return;
         var quote = _coordinator.GetLatestQuote(instrument.Id);
-        var dlg = new SwingConfigDialog(instrument, quote) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
+        var dlg = new SwingConfigDialog(instrument, quote, _coordinator.GetTodayChinaDate) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
         _services.GetRequiredService<ThemeManager>().ApplyToWindow(dlg);
         if (dlg.ShowDialog() == true)
         {
@@ -353,7 +353,7 @@ public partial class App : System.Windows.Application
     {
         if (_services is null || _coordinator is null) return;
         var latestEstimate = _coordinator.GetActiveFundEstimates().FirstOrDefault(e => e.Fund.Id == fund.Id);
-        var dlg = new SwingConfigDialog(fund, latestEstimate) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
+        var dlg = new SwingConfigDialog(fund, latestEstimate, _coordinator.GetTodayChinaDate) { Owner = _mainWindow?.IsVisible == true ? _mainWindow : null };
         _services.GetRequiredService<ThemeManager>().ApplyToWindow(dlg);
         if (dlg.ShowDialog() == true)
         {

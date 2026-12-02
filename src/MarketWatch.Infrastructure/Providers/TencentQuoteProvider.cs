@@ -469,30 +469,22 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
 
         if (!dataNode.TryGetProperty(txCode, out var symNode))
         {
-            // Fallback to normalized match or first object property
+            // Strict normalized match only — never blindly grab an unrelated symbol from dataNode
             var normalizedTx = txCode.Replace(".", "");
             var matchedProp = dataNode.EnumerateObject()
                 .FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.Object &&
                                      p.Name.Replace(".", "").Equals(normalizedTx, StringComparison.OrdinalIgnoreCase));
-            if (matchedProp.Value.ValueKind == JsonValueKind.Object)
+            if (matchedProp.Value.ValueKind != JsonValueKind.Object)
             {
-                symNode = matchedProp.Value;
-            }
-            else
-            {
-                var firstProp = dataNode.EnumerateObject().FirstOrDefault();
-                if (firstProp.Value.ValueKind != JsonValueKind.Object)
+                return new IntradaySeries
                 {
-                    return new IntradaySeries
-                    {
-                        InstrumentId = instrumentId,
-                        Source = "Tencent",
-                        IsSupported = false,
-                        StatusMessage = "腾讯财经分时数据中未找到对应标的"
-                    };
-                }
-                symNode = firstProp.Value;
+                    InstrumentId = instrumentId,
+                    Source = "Tencent",
+                    IsSupported = false,
+                    StatusMessage = "腾讯财经分时数据中未找到对应标的"
+                };
             }
+            symNode = matchedProp.Value;
         }
 
         decimal? prevClose = null;
@@ -652,26 +644,18 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             var matched = dataNode.EnumerateObject()
                 .FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.Object &&
                                      p.Name.Replace(".", "").Equals(normalizedTx, StringComparison.OrdinalIgnoreCase));
-            if (matched.Value.ValueKind == JsonValueKind.Object)
+            if (matched.Value.ValueKind != JsonValueKind.Object)
             {
-                symNode = matched.Value;
-            }
-            else
-            {
-                var first = dataNode.EnumerateObject().FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.Object);
-                if (first.Value.ValueKind != JsonValueKind.Object)
+                return new KlineSeries
                 {
-                    return new KlineSeries
-                    {
-                        InstrumentId = instrumentId,
-                        Period = period,
-                        Source = "Tencent",
-                        IsSupported = false,
-                        StatusMessage = "腾讯财经 K 线数据中未找到对应标的"
-                    };
-                }
-                symNode = first.Value;
+                    InstrumentId = instrumentId,
+                    Period = period,
+                    Source = "Tencent",
+                    IsSupported = false,
+                    StatusMessage = "腾讯财经 K 线数据中未找到对应标的"
+                };
             }
+            symNode = matched.Value;
         }
 
         var periodKey = period switch

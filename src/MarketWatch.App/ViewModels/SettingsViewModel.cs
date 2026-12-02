@@ -130,6 +130,13 @@ public sealed partial class EditablePriceAlertViewModel : ObservableObject
 
 public sealed partial class EditableWatchlistSwingViewModel : ObservableObject
 {
+    private readonly Func<DateOnly> _todayProvider;
+
+    public EditableWatchlistSwingViewModel(Func<DateOnly>? todayProvider = null)
+    {
+        _todayProvider = todayProvider ?? (() => ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
+    }
+
     public InstrumentId Id { get; init; }
     public string Name { get; init; } = "";
     public string DisplayCode { get; init; } = "";
@@ -146,7 +153,7 @@ public sealed partial class EditableWatchlistSwingViewModel : ObservableObject
     {
         if (DateOnly.TryParseExact(LastAddDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
         {
-            var status = FundSwingCalculator.EvaluateSevenDayFeeFree(d, ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
+            var status = FundSwingCalculator.EvaluateSevenDayFeeFree(d, _todayProvider());
             FeePreviewText = status is null
                 ? "--"
                 : status.IsFeeFree ? $"已满7天 ({status.UnlockDate:MM-dd}起免)" : $"还剩{status.RemainingCalendarDays}天 ({status.UnlockDate:MM-dd}解锁)";
@@ -157,9 +164,9 @@ public sealed partial class EditableWatchlistSwingViewModel : ObservableObject
         }
     }
 
-    public static EditableWatchlistSwingViewModel FromInstrument(Instrument inst)
+    public static EditableWatchlistSwingViewModel FromInstrument(Instrument inst, Func<DateOnly>? todayProvider = null)
     {
-        var vm = new EditableWatchlistSwingViewModel
+        var vm = new EditableWatchlistSwingViewModel(todayProvider)
         {
             Id = inst.Id,
             Name = inst.Name,
@@ -218,6 +225,13 @@ public sealed partial class EditableFundHoldingViewModel : ObservableObject
 
 public sealed partial class EditableActiveFundViewModel : ObservableObject
 {
+    private readonly Func<DateOnly> _todayProvider;
+
+    public EditableActiveFundViewModel(Func<DateOnly>? todayProvider = null)
+    {
+        _todayProvider = todayProvider ?? (() => ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
+    }
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
     [ObservableProperty] private string _name = "";
     [ObservableProperty] private string _fundCode = "";
@@ -238,6 +252,8 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
     public decimal? OriginalConfirmedNav { get; set; }
     public DateOnly? LastConfirmedNavDate { get; set; }
     public decimal? LastConfirmedChangePercent { get; set; }
+    public bool? IsEtfFeeder { get; set; }
+    public bool WasSyncedInSettings { get; set; }
     public string? HoldingsReportDate { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
 
@@ -249,7 +265,7 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
     {
         if (DateOnly.TryParseExact(LastAddDateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
         {
-            var status = FundSwingCalculator.EvaluateSevenDayFeeFree(d, ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow));
+            var status = FundSwingCalculator.EvaluateSevenDayFeeFree(d, _todayProvider());
             FeePreviewText = status is null
                 ? "未设"
                 : status.IsFeeFree ? $"已满7天 ({status.UnlockDate:MM-dd}起免)" : $"还剩{status.RemainingCalendarDays}天 ({status.UnlockDate:MM-dd}解锁)";
@@ -290,6 +306,8 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
         if (profile.LatestNavDate.HasValue)
             LastConfirmedNavDate = profile.LatestNavDate.Value;
         LastConfirmedChangePercent = profile.LatestChangePercent;
+        IsEtfFeeder = profile.IsEtfFeeder;
+        WasSyncedInSettings = true;
         if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
             HoldingsReportDate = profile.HoldingsReportDate;
         LastSyncedAt = syncedAt;
@@ -301,9 +319,9 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
         RefreshOfficialSyncInfo();
     }
 
-    public static EditableActiveFundViewModel FromModel(ActiveFundConfig m)
+    public static EditableActiveFundViewModel FromModel(ActiveFundConfig m, Func<DateOnly>? todayProvider = null)
     {
-        var vm = new EditableActiveFundViewModel
+        var vm = new EditableActiveFundViewModel(todayProvider)
         {
             Id = m.Id,
             Name = m.Name,
@@ -316,6 +334,7 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
             OriginalConfirmedNav = m.LastConfirmedNav,
             LastConfirmedNavDate = m.LastConfirmedNavDate,
             LastConfirmedChangePercent = m.LastConfirmedChangePercent,
+            IsEtfFeeder = m.IsEtfFeeder,
             HoldingsReportDate = m.HoldingsReportDate,
             LastSyncedAt = m.LastSyncedAt,
             BuyThresholdText = m.BuyThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "",
@@ -360,7 +379,7 @@ public sealed partial class EditableActiveFundViewModel : ObservableObject
     [RelayCommand]
     private void SetAddDateToday()
     {
-        LastAddDateText = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        LastAddDateText = _todayProvider().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 }
 
@@ -473,14 +492,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         foreach (var w in s.Watchlist)
         {
             AvailableInstruments.Add(w);
-            WatchlistSwings.Add(EditableWatchlistSwingViewModel.FromInstrument(w));
+            WatchlistSwings.Add(EditableWatchlistSwingViewModel.FromInstrument(w, _coordinator.GetTodayChinaDate));
             if (seenOptionKeys.Add(w.Id.CanonicalKey))
                 TargetInstrumentOptions.Add(new TargetInstrumentOption(w.Id.CanonicalKey, $"{w.Name} ({w.DisplayCode})"));
         }
 
         ActiveFunds.Clear();
         foreach (var f in s.ActiveFunds)
-            ActiveFunds.Add(EditableActiveFundViewModel.FromModel(f));
+            ActiveFunds.Add(EditableActiveFundViewModel.FromModel(f, _coordinator.GetTodayChinaDate));
         // Preserve target options for existing reminder rules even if the instrument was removed from Watchlist
         var catalog = DefaultPresets.CreateFullCatalog();
         foreach (var r in s.ReminderRules.Where(x => x.TargetInstrumentId.HasValue))
@@ -705,7 +724,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void AddActiveFund()
     {
-        ActiveFunds.Add(new EditableActiveFundViewModel
+        ActiveFunds.Add(new EditableActiveFundViewModel(_coordinator.GetTodayChinaDate)
         {
             Name = "",
             FundCode = "",
@@ -726,7 +745,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             StatusMessage = "列表中已存在“华安黄金ETF联接C (000217)”。";
             return;
         }
-        ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreateHuaAnGoldEtfFeederCPreset()));
+        ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreateHuaAnGoldEtfFeederCPreset(), _coordinator.GetTodayChinaDate));
         StatusMessage = "已导入“华安黄金ETF联接C (000217)”（穿透跟踪 518880 黄金ETF华安），点击“保存并生效”即可开始实时推算。";
     }
 
@@ -739,7 +758,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             StatusMessage = "列表中已存在“鹏华碳中和 (016530)”。";
             return;
         }
-        ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset()));
+        ActiveFunds.Add(EditableActiveFundViewModel.FromModel(FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset(), _coordinator.GetTodayChinaDate));
         StatusMessage = "已导入“鹏华碳中和”前 10 重仓股示例（58.62%），点击“保存并生效”即可开始实时推算。";
     }
 
@@ -766,17 +785,17 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             if (existing is not null)
             {
-                existing.ApplyOfficialProfile(profile, DateTimeOffset.UtcNow);
+                existing.ApplyOfficialProfile(profile, _coordinator.UtcNow);
                 StatusMessage = $"已更新「{profile.Name} ({profile.FundCode})」前{profile.TopHoldings.Count}重仓与官方净值，请点击“保存并生效”。";
             }
             else
             {
-                var created = new EditableActiveFundViewModel
+                var created = new EditableActiveFundViewModel(_coordinator.GetTodayChinaDate)
                 {
                     IsEnabled = true,
                     ShowInMiniWindow = true
                 };
-                created.ApplyOfficialProfile(profile, DateTimeOffset.UtcNow);
+                created.ApplyOfficialProfile(profile, _coordinator.UtcNow);
                 ActiveFunds.Add(created);
                 StatusMessage = $"已拉取「{profile.Name} ({profile.FundCode})」前{profile.TopHoldings.Count}重仓（仓位 {(profile.StockPositionRatio ?? 0.92m) * 100m:0.##}%），请点击“保存并生效”。";
             }
@@ -810,7 +829,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         try
         {
             var profile = await _coordinator.FetchFundProfileAsync(code);
-            fund.ApplyOfficialProfile(profile, DateTimeOffset.UtcNow);
+            fund.ApplyOfficialProfile(profile, _coordinator.UtcNow);
             StatusMessage = $"已同步「{profile.Name} ({profile.FundCode})」前{profile.TopHoldings.Count}重仓与官方净值，点击“保存并生效”即可应用。";
         }
         catch (Exception ex)
@@ -837,7 +856,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (row is not null)
         {
-            row.LastAddDateText = ChinaTimeHelper.GetChinaDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            row.LastAddDateText = _coordinator.GetTodayChinaDate().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
     }
 
@@ -891,7 +910,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             }
 
             // Validate & build Active Funds
-            var builtFunds = new List<ActiveFundConfig>();
+            var builtFundsWithMeta = new List<(ActiveFundConfig Config, bool NavUnchanged, bool WasSyncedInSettings)>();
             foreach (var f in ActiveFunds)
             {
                 var fname = f.Name.Trim();
@@ -948,7 +967,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 }
 
                 var navUnchanged = confirmedNav == f.OriginalConfirmedNav;
-                builtFunds.Add(new ActiveFundConfig
+                builtFundsWithMeta.Add((new ActiveFundConfig
                 {
                     Id = f.Id,
                     Name = fname,
@@ -960,13 +979,14 @@ public sealed partial class SettingsViewModel : ObservableObject
                     LastConfirmedNav = confirmedNav,
                     LastConfirmedNavDate = navUnchanged ? f.LastConfirmedNavDate : null,
                     LastConfirmedChangePercent = navUnchanged ? f.LastConfirmedChangePercent : null,
+                    IsEtfFeeder = f.IsEtfFeeder,
                     HoldingsReportDate = f.HoldingsReportDate,
                     LastSyncedAt = f.LastSyncedAt,
                     BuyThresholdPercent = buyTh,
                     SellThresholdPercent = sellTh,
                     LastAddPositionDate = addDate,
                     Holdings = holdings
-                });
+                }, navUnchanged, f.WasSyncedInSettings));
             }
 
             var holidays = CustomHolidayDates
@@ -981,12 +1001,12 @@ public sealed partial class SettingsViewModel : ObservableObject
                 .SelectMany(x => x.Holdings.Select(h => h.InstrumentId.CanonicalKey))
                 .OrderBy(k => k, StringComparer.Ordinal)
                 .ToList();
-            var newHoldingKeys = builtFunds
-                .SelectMany(x => x.Holdings.Select(h => h.InstrumentId.CanonicalKey))
+            var newHoldingKeys = builtFundsWithMeta
+                .SelectMany(x => x.Config.Holdings.Select(h => h.InstrumentId.CanonicalKey))
                 .OrderBy(k => k, StringComparer.Ordinal)
                 .ToList();
             var needRefresh = !string.Equals(prevProvider, PrimaryProvider, StringComparison.OrdinalIgnoreCase)
-                              || builtFunds.Count != _coordinator.Settings.ActiveFunds.Count
+                              || builtFundsWithMeta.Count != _coordinator.Settings.ActiveFunds.Count
                               || !prevHoldingKeys.SequenceEqual(newHoldingKeys, StringComparer.Ordinal);
 
             await _coordinator.UpdateSettingsAsync(s =>
@@ -1016,7 +1036,38 @@ public sealed partial class SettingsViewModel : ObservableObject
                         w.LastAddPositionDate = sw.AddDate;
                     }
                 }
-                s.ActiveFunds = builtFunds;
+
+                // Merge against latest live ActiveFunds so background post-close NAV syncs while Settings was open are never overwritten
+                var liveFundsById = s.ActiveFunds.ToDictionary(x => x.Id, StringComparer.Ordinal);
+                var mergedFunds = new List<ActiveFundConfig>(builtFundsWithMeta.Count);
+                foreach (var (built, navUnchanged, wasSyncedInSettings) in builtFundsWithMeta)
+                {
+                    var candidate = built.Clone();
+                    if (!wasSyncedInSettings &&
+                        navUnchanged &&
+                        liveFundsById.TryGetValue(candidate.Id, out var live) &&
+                        string.Equals(live.FundCode.Trim(), candidate.FundCode.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        var liveIsNewerBySync = live.LastSyncedAt.HasValue &&
+                                                (!candidate.LastSyncedAt.HasValue || live.LastSyncedAt.Value > candidate.LastSyncedAt.Value);
+                        var liveIsNewerByDate = live.LastConfirmedNavDate.HasValue &&
+                                                (!candidate.LastConfirmedNavDate.HasValue || live.LastConfirmedNavDate.Value > candidate.LastConfirmedNavDate.Value);
+                        if (liveIsNewerBySync || liveIsNewerByDate)
+                        {
+                            candidate.LastConfirmedNav = live.LastConfirmedNav;
+                            candidate.LastConfirmedNavDate = live.LastConfirmedNavDate;
+                            candidate.LastConfirmedChangePercent = live.LastConfirmedChangePercent;
+                            candidate.LastSyncedAt = live.LastSyncedAt;
+                        }
+                        if (!candidate.IsEtfFeeder.HasValue && live.IsEtfFeeder.HasValue)
+                        {
+                            candidate.IsEtfFeeder = live.IsEtfFeeder;
+                        }
+                    }
+                    mergedFunds.Add(candidate);
+                }
+
+                s.ActiveFunds = mergedFunds;
                 s.ReminderRules = builtRules;
                 s.PriceAlerts = PriceAlerts.Select(a => a.ToModel()).ToList();
                 s.CustomHolidayDates = holidays;

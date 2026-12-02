@@ -620,6 +620,196 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
             }
         });
 
+    [Fact]
+    public Task SettingsSave_PreservesBackgroundSyncedOfficialNav_AndHonorsManualNavEdit() =>
+        wpf.RunOnUiAsync(async () =>
+        {
+            var dir = Directory.CreateTempSubdirectory("mw-settings-merge-");
+            try
+            {
+                var clock = new FakeClock(new DateTimeOffset(2026, 12, 1, 20, 15, 0, TimeSpan.FromHours(8)));
+                var logger = new NullLogger();
+                var calendar = new TradingCalendarService();
+                var settingsStore = new JsonSettingsStore(logger, dir.FullName);
+                var historyStore = new JsonHistoryStore(logger, dir.FullName);
+                var desktop = new ControllableDesktop();
+                var theme = new ThemeManager();
+
+                var initialSettings = DefaultPresets.CreateDefaultSettings();
+                initialSettings.Watchlist[0].LastAddPositionDate = new DateOnly(2026, 11, 28);
+                var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+                fund.LastConfirmedNav = 1.7979m;
+                fund.LastConfirmedNavDate = new DateOnly(2026, 11, 30);
+                fund.LastConfirmedChangePercent = 0.50m;
+                fund.LastAddPositionDate = new DateOnly(2026, 11, 28);
+                fund.LastSyncedAt = new DateTimeOffset(2026, 11, 30, 21, 0, 0, TimeSpan.FromHours(8));
+                initialSettings.ActiveFunds.Add(fund);
+                await settingsStore.SaveAsync(initialSettings);
+
+                var provider = new RecordingQuoteProvider(id => MakeQuote(id, id.Code, 100m, 1.0m, clock.UtcNow));
+                var agg = new QuoteAggregatorService([provider], clock, logger);
+                var fundSvc = new FakeFundDataService
+                {
+                    ProfileFactory = _ => throw new NotImplementedException(),
+                    NavFactory = code => new FundOfficialNavInfo(code, "鹏华碳中和主题混合A", 1.7832m, new DateOnly(2026, 12, 1), -0.82m)
+                };
+
+                using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger, fundSvc);
+                await coordinator.InitializeAsync();
+
+                // Open Settings BEFORE background evening NAV sync completes
+                var settingsVm = new SettingsViewModel(coordinator, theme, desktop);
+                // Fee previews must use injected FakeClock date (2026-12-01), NOT system wall clock
+                Assert.Contains("还剩4天", settingsVm.WatchlistSwings[0].FeePreviewText);
+                Assert.Contains("还剩4天", settingsVm.ActiveFunds[0].FeePreviewText);
+
+                // Background post-close NAV sync runs while Settings window is open
+                var updated = await coordinator.SyncActiveFundsOfficialNavAsync(force: true);
+                Assert.Equal(1, updated);
+                Assert.Equal(1.7832m, coordinator.Settings.ActiveFunds[0].LastConfirmedNav);
+
+                // User edits an unrelated field and saves Settings -> must NOT clobber fresher background NAV
+                settingsVm.RefreshIntervalSeconds = 20;
+                await settingsVm.SaveCommand.ExecuteAsync(null);
+
+                Assert.Equal(20, coordinator.Settings.RefreshIntervalSeconds);
+                Assert.Equal(1.7832m, coordinator.Settings.ActiveFunds[0].LastConfirmedNav);
+                Assert.Equal(new DateOnly(2026, 12, 1), coordinator.Settings.ActiveFunds[0].LastConfirmedNavDate);
+                Assert.Equal(-0.82m, coordinator.Settings.ActiveFunds[0].LastConfirmedChangePercent);
+
+                // Now user opens Settings and explicitly edits LastConfirmedNavText -> manual override must be honored
+                var settingsVm2 = new SettingsViewModel(coordinator, theme, desktop);
+                settingsVm2.ActiveFunds[0].LastConfirmedNavText = "1.8123";
+                await settingsVm2.SaveCommand.ExecuteAsync(null);
+
+                Assert.Equal(1.8123m, coordinator.Settings.ActiveFunds[0].LastConfirmedNav);
+                Assert.Null(coordinator.Settings.ActiveFunds[0].LastConfirmedNavDate);
+            }
+            finally
+            {
+                dir.Delete(recursive: true);
+            }
+        });
+
+    [Fact]
+    public Task IntradayChartViewModel_GenerationGuard_PreventsStaleLoadFromClearingIsLoadingOrOverwritingNewerLoad() =>
+        wpf.RunOnUiAsync(async () =>
+        {
+            var dir = Directory.CreateTempSubdirectory("mw-chart-race-");
+            try
+            {
+                var clock = new FakeClock(new DateTimeOffset(2026, 12, 1, 14, 30, 0, TimeSpan.FromHours(8)));
+                var logger = new NullLogger();
+                var calendar = new TradingCalendarService();
+                var settingsStore = new JsonSettingsStore(logger, dir.FullName);
+                var historyStore = new JsonHistoryStore(logger, dir.FullName);
+                var desktop = new ControllableDesktop();
+
+                var p1 = new ControlledKlineProvider(
+                    new TaskCompletionSource<KlineSeries>(TaskCreationOptions.RunContinuationsAsynchronously),
+                    new TaskCompletionSource<KlineSeries>(TaskCreationOptions.RunContinuationsAsynchronously));
+                var agg = new QuoteAggregatorService([p1], clock, logger);
+                using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger);
+                await coordinator.InitializeAsync();
+
+                var inst = coordinator.Settings.Watchlist[0];
+                var raceVm = new IntradayChartViewModel(coordinator);
+                raceVm.SelectedPeriod = ChartPeriod.Daily;
+                var load1 = raceVm.LoadForInstrumentAsync(inst);
+                await p1.FirstCallStarted.Task;
+                Assert.True(raceVm.IsLoading);
+
+                // Start Load 2 (Weekly) while Load 1 is still in flight
+                raceVm.SelectedPeriod = ChartPeriod.Weekly;
+                var load2 = raceVm.LoadForInstrumentAsync(inst);
+                await p1.SecondCallStarted.Task;
+                Assert.True(raceVm.IsLoading);
+
+                // Fail Load 1 with a non-cancellation exception -> stale catch & finally MUST be ignored!
+                p1.Gate1.SetException(new InvalidOperationException("Stale HTTP error"));
+                await load1;
+                Assert.True(raceVm.IsLoading);
+                Assert.NotEqual("加载失败", raceVm.Subtitle);
+
+                // Now complete Load 2 cleanly
+                var weeklySeries = new KlineSeries
+                {
+                    InstrumentId = inst.Id,
+                    Period = ChartPeriod.Weekly,
+                    Bars = [new KlineBar(new DateOnly(2026, 12, 1), 3500m, 3580m, 3600m, 3490m)],
+                    Source = "Controlled",
+                    IsSupported = true
+                };
+                p1.Gate2.SetResult(weeklySeries);
+                await load2;
+
+                Assert.False(raceVm.IsLoading);
+                Assert.True(raceVm.HasChartData);
+                Assert.Equal(ChartPeriod.Weekly, raceVm.CurrentKlineSeries?.Period);
+            }
+            finally
+            {
+                dir.Delete(recursive: true);
+            }
+        });
+
+    [Fact]
+    public Task ActiveFundViewModel_RespectsExplicitIsEtfFeederFlag_AndWatchlistItemUsesInjectedClock() =>
+        wpf.RunOnUiAsync(() =>
+        {
+            var theme = new ThemeManager();
+            var singleEtfHolding = FundSwingCalculator.CreateHoldingFromCode("518880", "黄金ETF华安", 92.53m);
+
+            var explicitActiveFund = new ActiveFundConfig
+            {
+                Name = "手工单ETF配置主动基",
+                FundCode = "016530",
+                IsEtfFeeder = false,
+                PositionFactor = 0.9253m,
+                LastConfirmedNav = 2.0000m,
+                LastConfirmedNavDate = new DateOnly(2026, 11, 30),
+                LastConfirmedChangePercent = 0.10m,
+                Holdings = [singleEtfHolding]
+            };
+            var quotes = new Dictionary<InstrumentId, Quote>
+            {
+                [singleEtfHolding.InstrumentId] = MakeQuote(singleEtfHolding.InstrumentId, "黄金ETF华安", 7.40m, 1.50m, new DateTimeOffset(2026, 12, 1, 14, 30, 0, TimeSpan.FromHours(8)))
+            };
+
+            // Intraday: explicit IsEtfFeeder = false MUST display "主动估值", even with 1 ETF holding
+            var activeVm = new ActiveFundEstimateViewModel(explicitActiveFund, theme);
+            activeVm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(explicitActiveFund, quotes, new DateOnly(2026, 12, 1)));
+            Assert.False(activeVm.IsOfficialConfirmed);
+            Assert.Equal("主动估值", activeVm.ModeBadgeText);
+
+            // Post-close official NAV with big drift -> explicit IsEtfFeeder = false shows "疑调仓"
+            explicitActiveFund.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+            explicitActiveFund.LastConfirmedChangePercent = -1.50m;
+            activeVm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(explicitActiveFund, quotes, new DateOnly(2026, 12, 1)));
+            Assert.True(activeVm.IsOfficialConfirmed);
+            Assert.Contains("疑调仓", activeVm.EstimatedNavText);
+
+            // Contrast with explicit IsEtfFeeder = true: intraday badge is "ETF联接", post-close omits "疑调仓"
+            var explicitFeeder = explicitActiveFund.Clone();
+            explicitFeeder.IsEtfFeeder = true;
+            explicitFeeder.LastConfirmedNavDate = new DateOnly(2026, 11, 30);
+            var feederVm = new ActiveFundEstimateViewModel(explicitFeeder, theme);
+            feederVm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(explicitFeeder, quotes, new DateOnly(2026, 12, 1)));
+            Assert.Equal("ETF联接", feederVm.ModeBadgeText);
+
+            explicitFeeder.LastConfirmedNavDate = new DateOnly(2026, 12, 1);
+            feederVm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(explicitFeeder, quotes, new DateOnly(2026, 12, 1)));
+            Assert.DoesNotContain("疑调仓", feederVm.EstimatedNavText);
+
+            // WatchlistItemViewModel constructor honors injected China date instead of wall clock
+            var inst = DefaultPresets.CreateDefaultWatchlist()[0];
+            inst.LastAddPositionDate = new DateOnly(2026, 11, 28);
+            var itemVm = new WatchlistItemViewModel(inst, theme, initialTodayChinaDate: new DateOnly(2026, 12, 1));
+            Assert.Equal("锁4天", itemVm.FeeBadgeText);
+            Assert.False(itemVm.IsFeeFree);
+            return Task.CompletedTask;
+        });
+
     private static Quote MakeQuote(InstrumentId id, string name, decimal price, decimal pct, DateTimeOffset ts) => new()
     {
         InstrumentId = id,
@@ -747,6 +937,40 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                 Source = Name,
                 IsSupported = true
             });
+        }
+    }
+
+    private sealed class ControlledKlineProvider(
+        TaskCompletionSource<KlineSeries> gate1,
+        TaskCompletionSource<KlineSeries> gate2) : IQuoteProvider
+    {
+        private int _callIndex;
+        public TaskCompletionSource<KlineSeries> Gate1 { get; } = gate1;
+        public TaskCompletionSource<KlineSeries> Gate2 { get; } = gate2;
+        public TaskCompletionSource<bool> FirstCallStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> SecondCallStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string Name => "Controlled";
+        public ProviderCapabilities Capabilities => ProviderCapabilities.BatchQuotes | ProviderCapabilities.Kline;
+
+        public Task<IReadOnlyDictionary<InstrumentId, Quote>> GetQuotesAsync(IReadOnlyList<Instrument> instruments, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<InstrumentId, Quote>>(new Dictionary<InstrumentId, Quote>());
+        public Task<IReadOnlyList<SearchResultItem>> SearchAsync(string query, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SearchResultItem>>([]);
+        public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken ct = default) =>
+            Task.FromResult(new IntradaySeries { InstrumentId = instrument.Id, Source = Name, IsSupported = false });
+
+        public Task<KlineSeries> GetKlineAsync(Instrument instrument, ChartPeriod period, int count = 80, CancellationToken ct = default)
+        {
+            var idx = Interlocked.Increment(ref _callIndex);
+            if (idx == 1)
+            {
+                FirstCallStarted.TrySetResult(true);
+                return Gate1.Task;
+            }
+
+            SecondCallStarted.TrySetResult(true);
+            return Gate2.Task;
         }
     }
 }
