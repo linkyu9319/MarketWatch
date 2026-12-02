@@ -133,6 +133,11 @@ public sealed record FundOfficialProfile(
     string? HoldingsReportDate,
     IReadOnlyList<FundHolding> TopHoldings);
 
+public sealed record FundNavHistoryPoint(
+    DateOnly Date,
+    decimal Nav,
+    decimal? DailyReturnPercent = null);
+
 public sealed record SwingEvaluation(
     decimal? CumulativePercent,
     SwingSignalState Signal,

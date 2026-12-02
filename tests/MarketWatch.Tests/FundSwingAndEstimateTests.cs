@@ -208,6 +208,46 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
+    public void FundNavHistory_ParsesPingzhongTrend_AndBuildsDailyWeeklyMonthlyNavKlines()
+    {
+        // Real timestamps (UTC+8 midnight): 2026-11-23(Mon), 24(Tue), 27(Fri), 30(Mon), 2026-12-01(Tue)
+        var t1 = new DateTimeOffset(2026, 11, 23, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+        var t2 = new DateTimeOffset(2026, 11, 24, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+        var t3 = new DateTimeOffset(2026, 11, 27, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+        var t4 = new DateTimeOffset(2026, 11, 30, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+        var t5 = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
+        var js = $$"""
+        var fS_name = "鹏华碳中和主题混合A";
+        var Data_netWorthTrend = [{"x":{{t1}},"y":1.5000,"equityReturn":1.2},{"x":{{t2}},"y":1.5849,"equityReturn":5.66},{"x":{{t3}},"y":1.6071,"equityReturn":12.0},{"x":{{t4}},"y":1.7980,"equityReturn":11.88},{"x":{{t5}},"y":1.7832,"equityReturn":-0.82}];
+        var Data_ACWorthTrend = [];
+        """;
+
+        var pts = EastmoneyFundDataService.ParsePingzhongNetWorthTrend(js);
+        Assert.Equal(5, pts.Count);
+        Assert.Equal(new DateOnly(2026, 11, 23), pts[0].Date);
+        Assert.Equal(1.7832m, pts[^1].Nav);
+
+        var fund = FundSwingCalculator.CreatePenghuaCarbonNeutralityPreset();
+        var daily = FundSwingCalculator.BuildFundNavKlineSeries(fund, pts, ChartPeriod.Daily);
+        Assert.True(daily.IsSupported);
+        Assert.Equal(5, daily.Bars.Count);
+        Assert.Equal(1.7980m, daily.Bars[^1].Open);  // prev day NAV
+        Assert.Equal(1.7832m, daily.Bars[^1].Close); // today NAV
+
+        var weekly = FundSwingCalculator.BuildFundNavKlineSeries(fund, pts, ChartPeriod.Weekly);
+        Assert.Equal(2, weekly.Bars.Count); // Week of Nov 23-27 and Week of Nov 30-Dec 1
+        Assert.Equal(1.6071m, weekly.Bars[1].Open);
+        Assert.Equal(1.7980m, weekly.Bars[1].High);
+        Assert.Equal(1.6071m, weekly.Bars[1].Low);
+        Assert.Equal(1.7832m, weekly.Bars[1].Close);
+
+        var monthly = FundSwingCalculator.BuildFundNavKlineSeries(fund, pts, ChartPeriod.Monthly);
+        Assert.Equal(2, monthly.Bars.Count); // Nov 2026 and Dec 2026
+        Assert.Equal(1.7980m, monthly.Bars[1].Open);
+        Assert.Equal(1.7832m, monthly.Bars[1].Close);
+    }
+
+    [Fact]
     public async Task Coordinator_ImportsFundByCode_PreservesSwingOnResync_AndAutoSyncsEveningOfficialNav()
     {
         var dir = Directory.CreateTempSubdirectory("MarketWatch_FundSync_");
@@ -427,7 +467,15 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                         ? MakeQuote(id, "恒生科技指数", 3450m, -2.0m, clock.UtcNow)
                         : MakeQuote(id, id.Code, 100m, 4.0m, clock.UtcNow));
                 var agg = new QuoteAggregatorService([provider], clock, logger);
-                using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger);
+                var fundSvc = new FakeFundDataService
+                {
+                    ProfileFactory = _ => throw new NotImplementedException(),
+                    NavFactory = _ => null,
+                    HistoryFactory = _ => Enumerable.Range(0, 30)
+                        .Select(i => new FundNavHistoryPoint(new DateOnly(2026, 10, 20).AddDays(i), 1.5000m + i * 0.01m))
+                        .ToList()
+                };
+                using var coordinator = new AppStateCoordinator(clock, agg, calendar, settingsStore, historyStore, desktop, desktop, logger, fundSvc);
                 await coordinator.InitializeAsync();
                 await coordinator.RefreshQuotesAsync();
 
@@ -491,7 +539,8 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
 
                     ActiveFundConfig? mainRequested = null;
                     mainVm.ConfigureSwingForActiveFundRequested += f => mainRequested = f;
-                    menuItems[0].Command!.Execute(menuItems[0].CommandParameter);
+                    var swingMenuItem = menuItems.First(m => m.Header?.ToString()?.Contains("波段锚点") == true);
+                    swingMenuItem.Command!.Execute(swingMenuItem.CommandParameter);
                     Assert.NotNull(mainRequested);
                     Assert.Equal("016530", mainRequested!.FundCode);
 
@@ -508,19 +557,44 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                     Assert.True(driftVm.IsOfficialConfirmed);
                     Assert.Contains("疑调仓", driftVm.EstimatedNavText);
 
-                    // Verify MainWindow Daily/Weekly K-line candlestick rendering & switching back to Intraday
+                    // REGRESSION TEST: Render Intraday (DateTimeXAxis) FIRST, then switch to Daily/Weekly/Monthly K-line
+                    // (must replace DateTimeXAxis with NumericTicksBottom without throwing ArgumentException!)
                     mainVm.SelectGroupTabCommand.Execute("All");
                     mainVm.InspectIntradayCommand.Execute(mainVm.WatchlistItems[0]);
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Intraday, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.True(mainVm.IntradayChart.HasChartData);
+                    Assert.IsType<ScottPlot.AxisPanels.DateTimeXAxis>(mainWin.IntradayPlot.Plot.Axes.Bottom);
+
                     await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Daily");
                     await wpf.DrainUiQueueAsync();
                     Assert.Equal(ChartPeriod.Daily, mainVm.IntradayChart.SelectedPeriod);
                     Assert.True(mainVm.IntradayChart.HasChartData);
+                    Assert.Contains(mainWin.IntradayPlot.Plot.GetPlottables(), p => p is ScottPlot.Plottables.CandlestickPlot);
+
                     await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Weekly");
                     await wpf.DrainUiQueueAsync();
                     Assert.Equal(ChartPeriod.Weekly, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.Contains(mainWin.IntradayPlot.Plot.GetPlottables(), p => p is ScottPlot.Plottables.CandlestickPlot);
+
+                    await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Monthly");
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Monthly, mainVm.IntradayChart.SelectedPeriod);
+
                     await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Intraday");
                     await wpf.DrainUiQueueAsync();
                     Assert.Equal(ChartPeriod.Intraday, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.IsType<ScottPlot.AxisPanels.DateTimeXAxis>(mainWin.IntradayPlot.Plot.Axes.Bottom);
+
+                    // Verify clicking an active fund opens Fund NAV K-line (hiding Intraday tab, rendering Daily/Weekly NAV candlesticks)
+                    mainVm.SelectGroupTabCommand.Execute("ActiveFunds");
+                    mainVm.InspectActiveFundChartCommand.Execute(mainVm.ActiveFundItems[0]);
+                    await wpf.DrainUiQueueAsync();
+                    Assert.True(mainVm.IsIntradayDrawerOpen);
+                    Assert.False(mainVm.IntradayChart.IsWatchlistMode);
+                    Assert.Equal(ChartPeriod.Daily, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.True(mainVm.IntradayChart.HasChartData);
+                    Assert.Contains(mainWin.IntradayPlot.Plot.GetPlottables(), p => p is ScottPlot.Plottables.CandlestickPlot);
                 }
                 finally
                 {
@@ -606,6 +680,7 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
         public int NavCallCount { get; private set; }
         public required Func<string, FundOfficialProfile> ProfileFactory { get; init; }
         public required Func<string, FundOfficialNavInfo?> NavFactory { get; init; }
+        public Func<string, IReadOnlyList<FundNavHistoryPoint>>? HistoryFactory { get; init; }
 
         public Task<FundOfficialProfile> FetchFundProfileAsync(string fundCode, CancellationToken cancellationToken = default)
         {
@@ -618,13 +693,17 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
             NavCallCount++;
             return Task.FromResult(NavFactory(fundCode));
         }
+
+        public Task<IReadOnlyList<FundNavHistoryPoint>> FetchHistoricalNavAsync(string fundCode, CancellationToken cancellationToken = default) =>
+            Task.FromResult(HistoryFactory?.Invoke(fundCode) ?? Array.Empty<FundNavHistoryPoint>());
     }
 
     private sealed class RecordingQuoteProvider(Func<InstrumentId, Quote> quoteFactory) : IQuoteProvider
     {
         public HashSet<InstrumentId> RequestedIds { get; } = new();
         public string Name => "Tencent";
-        public ProviderCapabilities Capabilities => ProviderCapabilities.BatchQuotes | ProviderCapabilities.Kline;
+        public ProviderCapabilities Capabilities =>
+            ProviderCapabilities.BatchQuotes | ProviderCapabilities.IntradayHk | ProviderCapabilities.IntradayCn | ProviderCapabilities.IntradayUs | ProviderCapabilities.Kline;
         public Task<IReadOnlyDictionary<InstrumentId, Quote>> GetQuotesAsync(IReadOnlyList<Instrument> instruments, CancellationToken ct = default)
         {
             var dict = new Dictionary<InstrumentId, Quote>();
@@ -637,8 +716,19 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
         }
         public Task<IReadOnlyList<SearchResultItem>> SearchAsync(string query, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<SearchResultItem>>([]);
-        public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken ct = default) =>
-            Task.FromResult(new IntradaySeries { InstrumentId = instrument.Id, Source = Name, IsSupported = false });
+        public Task<IntradaySeries> GetIntradayAsync(Instrument instrument, CancellationToken ct = default)
+        {
+            var t0 = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.FromHours(8));
+            return Task.FromResult(new IntradaySeries
+            {
+                InstrumentId = instrument.Id,
+                TradingDate = new DateOnly(2026, 12, 1),
+                PreviousClose = 3500m,
+                Points = [new IntradayPoint(t0, 3510m), new IntradayPoint(t0.AddMinutes(1), 3525m), new IntradayPoint(t0.AddMinutes(2), 3518m)],
+                Source = Name,
+                IsSupported = true
+            });
+        }
         public Task<KlineSeries> GetKlineAsync(Instrument instrument, ChartPeriod period, int count = 80, CancellationToken ct = default)
         {
             var bars = Enumerable.Range(0, 25).Select(i =>

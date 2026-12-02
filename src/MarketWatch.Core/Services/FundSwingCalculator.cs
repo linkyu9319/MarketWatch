@@ -291,6 +291,114 @@ public static class FundSwingCalculator
         return trimmed.Length == 6 && trimmed.All(char.IsDigit);
     }
 
+    /// <summary>
+    /// Synthesizes Daily / Weekly / Monthly Net-Worth K-line bars from official daily mutual fund NAV history
+    /// (the same approach used by Alipay / Tiantian Fund since OTC funds publish only one official closing NAV per trading day).
+    /// </summary>
+    public static KlineSeries BuildFundNavKlineSeries(
+        ActiveFundConfig fund,
+        IReadOnlyList<FundNavHistoryPoint> navHistory,
+        ChartPeriod period,
+        int maxBars = 80)
+    {
+        var code = string.IsNullOrWhiteSpace(fund.FundCode) ? fund.Id : fund.FundCode.Trim();
+        var syntheticId = new InstrumentId(Market.CN, AssetType.Etf, "FUND" + code);
+        var effectivePeriod = period == ChartPeriod.Intraday ? ChartPeriod.Daily : period;
+
+        if (navHistory.Count == 0)
+        {
+            return new KlineSeries
+            {
+                InstrumentId = syntheticId,
+                Period = effectivePeriod,
+                Source = "Eastmoney",
+                IsSupported = false,
+                StatusMessage = "暂未获取到该基金的官方历史净值数据"
+            };
+        }
+
+        var ordered = navHistory
+            .Where(p => p.Nav > 0m)
+            .OrderBy(p => p.Date)
+            .ToList();
+
+        if (ordered.Count == 0)
+        {
+            return new KlineSeries
+            {
+                InstrumentId = syntheticId,
+                Period = effectivePeriod,
+                Source = "Eastmoney",
+                IsSupported = false,
+                StatusMessage = "该基金暂无有效历史净值"
+            };
+        }
+
+        var bars = new List<KlineBar>();
+        if (effectivePeriod == ChartPeriod.Daily)
+        {
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var close = ordered[i].Nav;
+                var open = i > 0 ? ordered[i - 1].Nav : close;
+                bars.Add(new KlineBar(
+                    ordered[i].Date,
+                    open,
+                    close,
+                    Math.Max(open, close),
+                    Math.Min(open, close)));
+            }
+        }
+        else if (effectivePeriod == ChartPeriod.Weekly)
+        {
+            decimal? prevWeekClose = null;
+            foreach (var grp in ordered.GroupBy(p =>
+                     {
+                         var dt = p.Date.ToDateTime(TimeOnly.MinValue);
+                         return (System.Globalization.ISOWeek.GetYear(dt), System.Globalization.ISOWeek.GetWeekOfYear(dt));
+                     }))
+            {
+                var pts = grp.ToList();
+                var open = prevWeekClose ?? pts[0].Nav;
+                var close = pts[^1].Nav;
+                var high = Math.Max(open, pts.Max(x => x.Nav));
+                var low = Math.Min(open, pts.Min(x => x.Nav));
+                bars.Add(new KlineBar(pts[^1].Date, open, close, high, low));
+                prevWeekClose = close;
+            }
+        }
+        else // Monthly
+        {
+            decimal? prevMonthClose = null;
+            foreach (var grp in ordered.GroupBy(p => (p.Date.Year, p.Date.Month)))
+            {
+                var pts = grp.ToList();
+                var open = prevMonthClose ?? pts[0].Nav;
+                var close = pts[^1].Nav;
+                var high = Math.Max(open, pts.Max(x => x.Nav));
+                var low = Math.Min(open, pts.Min(x => x.Nav));
+                bars.Add(new KlineBar(pts[^1].Date, open, close, high, low));
+                prevMonthClose = close;
+            }
+        }
+
+        var limit = Math.Clamp(maxBars, 20, 240);
+        if (bars.Count > limit)
+        {
+            bars = bars.Skip(bars.Count - limit).ToList();
+        }
+
+        return new KlineSeries
+        {
+            InstrumentId = syntheticId,
+            Period = effectivePeriod,
+            Bars = bars,
+            Source = "Eastmoney",
+            IsSupported = bars.Count > 0,
+            StatusMessage = bars.Count == 0 ? "暂无足够的历史净值合成 K 线" : null
+        };
+    }
+
     public static FundHolding CreateHoldingFromEastmoneyExchange(
         string rawCode,
         string? name,

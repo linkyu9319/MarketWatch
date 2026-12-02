@@ -26,6 +26,7 @@ public sealed class AppStateCoordinator : IDisposable
     private readonly PriceAlertEvaluator _priceAlertEvaluator;
 
     private readonly ConcurrentDictionary<InstrumentId, Quote> _latestQuotes = new();
+    private readonly ConcurrentDictionary<string, (DateTimeOffset FetchedUtc, IReadOnlyList<FundNavHistoryPoint> Points)> _fundNavHistoryCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly SemaphoreSlim _schedulerGate = new(1, 1);
     private readonly SemaphoreSlim _fundNavSyncGate = new(1, 1);
@@ -903,6 +904,60 @@ public sealed class AppStateCoordinator : IDisposable
 
     public Task<KlineSeries> GetKlineAsync(Instrument instrument, ChartPeriod period, int count = 80, CancellationToken ct = default) =>
         _aggregator.GetKlineAsync(instrument, period, count, ct);
+
+    public async Task<KlineSeries> GetActiveFundNavKlineAsync(
+        ActiveFundConfig fund,
+        ChartPeriod period,
+        int count = 80,
+        bool forceRefresh = false,
+        CancellationToken ct = default)
+    {
+        var code = (fund.FundCode ?? string.Empty).Trim();
+        var syntheticId = new InstrumentId(Market.CN, AssetType.Etf, "FUND" + (string.IsNullOrWhiteSpace(code) ? fund.Id : code));
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(code))
+        {
+            return new KlineSeries
+            {
+                InstrumentId = syntheticId,
+                Period = period,
+                Source = "无",
+                IsSupported = false,
+                StatusMessage = "请先为该基金配置 6 位数字代码，即可拉取官方历史净值并生成净值 K 线"
+            };
+        }
+
+        if (_fundDataService is null)
+        {
+            return new KlineSeries
+            {
+                InstrumentId = syntheticId,
+                Period = period,
+                Source = "无",
+                IsSupported = false,
+                StatusMessage = "当前环境未启用官方基金历史净值服务"
+            };
+        }
+
+        var nowUtc = _clock.UtcNow;
+        IReadOnlyList<FundNavHistoryPoint> history;
+        if (!forceRefresh &&
+            _fundNavHistoryCache.TryGetValue(code, out var cached) &&
+            nowUtc - cached.FetchedUtc < TimeSpan.FromMinutes(15) &&
+            cached.Points.Count > 0)
+        {
+            history = cached.Points;
+        }
+        else
+        {
+            history = await _fundDataService.FetchHistoricalNavAsync(code, ct).ConfigureAwait(false);
+            if (history.Count > 0)
+            {
+                _fundNavHistoryCache[code] = (nowUtc, history);
+            }
+        }
+
+        return FundSwingCalculator.BuildFundNavKlineSeries(fund, history, period, count);
+    }
 
     public IReadOnlyList<ProviderHealthSnapshot> GetProviderHealth() =>
         _aggregator.GetProviderHealthSnapshots();

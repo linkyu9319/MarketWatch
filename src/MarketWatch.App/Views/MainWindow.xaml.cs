@@ -103,6 +103,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnActiveFundCardClicked(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInsideInteractiveChild(e.OriginalSource as DependencyObject))
+            return;
+
+        if (sender is FrameworkElement fe && fe.DataContext is ActiveFundEstimateViewModel fundVm)
+        {
+            _vm.InspectActiveFundChartCommand.Execute(fundVm);
+        }
+    }
+
     private static bool IsInsideInteractiveChild(DependencyObject? source)
     {
         var current = source;
@@ -151,13 +162,13 @@ public partial class MainWindow : Window
 
     private void RenderCurrentChart()
     {
-        if (_vm.IntradayChart.SelectedPeriod == ChartPeriod.Intraday)
+        if (_vm.IntradayChart.SelectedPeriod == ChartPeriod.Intraday && _vm.IntradayChart.IsWatchlistMode)
         {
             RenderIntradayChart(_vm.IntradayChart.CurrentSeries);
         }
         else
         {
-            RenderKlineChart(_vm.IntradayChart.CurrentKlineSeries);
+            RenderKlineChart(_vm.IntradayChart.CurrentKlineSeries, _vm.IntradayChart.AnchorReferencePrice);
         }
     }
 
@@ -232,10 +243,13 @@ public partial class MainWindow : Window
         IntradayPlot.Refresh();
     }
 
-    private void RenderKlineChart(KlineSeries? series)
+    private void RenderKlineChart(KlineSeries? series, decimal? anchorReferencePrice)
     {
         var plt = IntradayPlot.Plot;
         plt.Clear();
+        // CRITICAL: Replace DateTimeXAxis (installed by DateTimeTicksBottom in Intraday mode) back to numeric BottomAxis
+        // BEFORE assigning NumericManual tick generator, otherwise ScottPlot throws ArgumentException.
+        plt.Axes.NumericTicksBottom();
 
         var isDark = _themeManager.CurrentTheme == MarketWatch.Core.Models.ThemeMode.Dark;
         var bgColor = isDark ? ScottPlot.Color.FromHex("#161B22") : ScottPlot.Color.FromHex("#FFFFFF");
@@ -285,6 +299,15 @@ public partial class MainWindow : Window
         {
             candles.RisingColor = ScottPlot.Color.FromHex(greenHex);
             candles.FallingColor = ScottPlot.Color.FromHex(redHex);
+        }
+
+        // Optional dashed swing anchor line if user configured AnchorPrice / AnchorNav within reasonable visual range
+        if (anchorReferencePrice is > 0m)
+        {
+            var anchorLine = plt.Add.HorizontalLine((double)anchorReferencePrice.Value);
+            anchorLine.Color = isDark ? ScottPlot.Color.FromHex("#F59E0B") : ScottPlot.Color.FromHex("#D97706");
+            anchorLine.LinePattern = LinePattern.Dashed;
+            anchorLine.LineWidth = 1.1f;
         }
 
         // Overlay smooth MA5 / MA10 / MA20 moving averages pre-warmed using full fetched history

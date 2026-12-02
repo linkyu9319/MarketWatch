@@ -217,13 +217,22 @@ public sealed partial class MainViewModel : ObservableObject
             SelectedItem = null;
         }
 
-        // If the active intraday chart belongs to an instrument no longer visible in the current group, close & clear it
-        if (IsIntradayDrawerOpen &&
-            (IntradayChart.CurrentInstrument is null ||
-             !WatchlistItems.Any(x => x.Id == IntradayChart.CurrentInstrument.Id)))
+        // If the active chart belongs to a watchlist item no longer visible in the current group, close & clear it
+        if (IsIntradayDrawerOpen)
         {
-            IsIntradayDrawerOpen = false;
-            IntradayChart.Clear();
+            if (IsActiveFundsTabSelected && IntradayChart.CurrentActiveFund is null)
+            {
+                IsIntradayDrawerOpen = false;
+                IntradayChart.Clear();
+            }
+            else if (!IsActiveFundsTabSelected &&
+                     (IntradayChart.CurrentActiveFund is not null ||
+                      IntradayChart.CurrentInstrument is null ||
+                      !WatchlistItems.Any(x => x.Id == IntradayChart.CurrentInstrument.Id)))
+            {
+                IsIntradayDrawerOpen = false;
+                IntradayChart.Clear();
+            }
         }
     }
 
@@ -582,6 +591,15 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void InspectActiveFundChart(ActiveFundEstimateViewModel? fund)
+    {
+        if (fund is null)
+            return;
+        IsIntradayDrawerOpen = true;
+        _ = IntradayChart.LoadForActiveFundAsync(fund.Config);
+    }
+
+    [RelayCommand]
     private void ConfigureSwingForActiveFund(ActiveFundEstimateViewModel? fund)
     {
         if (fund is not null)
@@ -774,7 +792,7 @@ public sealed partial class MainViewModel : ObservableObject
         IsUsTabSelected = next == WatchlistGroupTab.US;
         IsMiniTabSelected = next == WatchlistGroupTab.MiniWindow;
         IsActiveFundsTabSelected = next == WatchlistGroupTab.ActiveFunds;
-        if (IsActiveFundsTabSelected && IsIntradayDrawerOpen)
+        if (IsActiveFundsTabSelected && IsIntradayDrawerOpen && IntradayChart.CurrentActiveFund is null)
         {
             IsIntradayDrawerOpen = false;
             IntradayChart.Clear();

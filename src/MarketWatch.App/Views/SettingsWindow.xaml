@@ -389,14 +389,8 @@
                         <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button Content="+ 华安黄金C" Command="{Binding AddHuaAnGoldSampleFundCommand}"
-                                                Style="{StaticResource SubtleButtonStyle}" Padding="9,4" Margin="0,0,6,0" />
-                                        <Button Content="+ 鹏华碳中和" Command="{Binding AddPenghuaSampleFundCommand}"
-                                                Style="{StaticResource SubtleButtonStyle}" Padding="9,4" Margin="0,0,6,0" />
-                                        <Button Content="+ 空白基金" Command="{Binding AddActiveFundCommand}"
-                                                Style="{StaticResource SubtleButtonStyle}" Padding="9,4" />
-                                    </StackPanel>
+                                    <Button DockPanel.Dock="Right" Content="+ 手动新增基金" Command="{Binding AddActiveFundCommand}"
+                                            Style="{StaticResource SubtleButtonStyle}" Padding="10,4" VerticalAlignment="Center" />
                                     <StackPanel>
                                         <TextBlock Text="基金盘中估值（主动基前10重仓 / 黄金与指数 ETF 联接）" FontSize="13.5" FontWeight="SemiBold" />
                                         <TextBlock Text="输入 6 位基金代码一键拉取前 10 重仓或目标联接 ETF、真实仓位与官方净值，收盘后自动校准。" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />

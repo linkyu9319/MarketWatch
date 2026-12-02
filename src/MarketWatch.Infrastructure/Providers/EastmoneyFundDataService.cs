@@ -114,6 +114,131 @@ public sealed class EastmoneyFundDataService : IFundDataService
         return lsjz;
     }
 
+    public async Task<IReadOnlyList<FundNavHistoryPoint>> FetchHistoricalNavAsync(string fundCode, CancellationToken cancellationToken = default)
+    {
+        var code = (fundCode ?? string.Empty).Trim();
+        if (!FundSwingCalculator.IsValidSixDigitFundCode(code))
+            return Array.Empty<FundNavHistoryPoint>();
+
+        try
+        {
+            var url = $"https://fund.eastmoney.com/pingzhongdata/{code}.js";
+            var js = await GetStringAsync(url, "https://fund.eastmoney.com/", cancellationToken).ConfigureAwait(false);
+            var parsed = ParsePingzhongNetWorthTrend(js);
+            if (parsed.Count > 0)
+                return parsed;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("FundApi", $"FetchHistoricalNav pingzhongdata({code}) failed: {ex.Message}");
+        }
+
+        // Fallback to recent 20-day lsjz official table
+        try
+        {
+            var url = $"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex=1&pageSize=20";
+            var json = await GetStringAsync(url, WebF10Referer, cancellationToken).ConfigureAwait(false);
+            return ParseLsjzHistory(json);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("FundApi", $"FetchHistoricalNav lsjz fallback({code}) failed: {ex.Message}");
+            return Array.Empty<FundNavHistoryPoint>();
+        }
+    }
+
+    public static IReadOnlyList<FundNavHistoryPoint> ParsePingzhongNetWorthTrend(string js)
+    {
+        if (string.IsNullOrWhiteSpace(js))
+            return Array.Empty<FundNavHistoryPoint>();
+
+        const string marker = "Data_netWorthTrend";
+        var idx = js.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0)
+            return Array.Empty<FundNavHistoryPoint>();
+
+        var arrStart = js.IndexOf('[', idx);
+        if (arrStart < 0)
+            return Array.Empty<FundNavHistoryPoint>();
+
+        var depth = 0;
+        var arrEnd = -1;
+        for (var i = arrStart; i < js.Length; i++)
+        {
+            var ch = js[i];
+            if (ch == '[') depth++;
+            else if (ch == ']')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    arrEnd = i;
+                    break;
+                }
+            }
+        }
+        if (arrEnd <= arrStart)
+            return Array.Empty<FundNavHistoryPoint>();
+
+        var jsonArray = js[arrStart..(arrEnd + 1)];
+        var byDate = new SortedDictionary<DateOnly, FundNavHistoryPoint>();
+        using var doc = JsonDocument.Parse(jsonArray);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            return Array.Empty<FundNavHistoryPoint>();
+
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            if (!item.TryGetProperty("x", out var xEl) || xEl.ValueKind != JsonValueKind.Number || !xEl.TryGetInt64(out var ms))
+                continue;
+
+            var nav = ReadDecimal(item, "y");
+            if (nav is not > 0m)
+                continue;
+
+            var ret = ReadDecimal(item, "equityReturn");
+            var date = ChinaTimeHelper.GetChinaDate(DateTimeOffset.FromUnixTimeMilliseconds(ms));
+            byDate[date] = new FundNavHistoryPoint(date, nav.Value, ret);
+        }
+
+        return byDate.Values.ToList();
+    }
+
+    public static IReadOnlyList<FundNavHistoryPoint> ParseLsjzHistory(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return Array.Empty<FundNavHistoryPoint>();
+
+        var byDate = new SortedDictionary<DateOnly, FundNavHistoryPoint>();
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("Data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return Array.Empty<FundNavHistoryPoint>();
+        if (!data.TryGetProperty("LSJZList", out var list) || list.ValueKind != JsonValueKind.Array)
+            return Array.Empty<FundNavHistoryPoint>();
+
+        foreach (var row in list.EnumerateArray())
+        {
+            var date = ReadDateOnly(row, "FSRQ");
+            var nav = ReadDecimal(row, "DWJZ");
+            if (!date.HasValue || nav is not > 0m)
+                continue;
+            var ret = ReadDecimal(row, "JZZZL");
+            byDate[date.Value] = new FundNavHistoryPoint(date.Value, nav.Value, ret);
+        }
+
+        return byDate.Values.ToList();
+    }
+
     private async Task<FundOfficialNavInfo?> TryFetchBaseInfoAsync(string code, CancellationToken ct)
     {
         try
