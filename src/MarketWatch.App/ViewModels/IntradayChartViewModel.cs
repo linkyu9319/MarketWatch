@@ -20,11 +20,12 @@ public sealed partial class IntradayChartViewModel : ObservableObject
     [ObservableProperty] private bool _isDailyKlineSelected;
     [ObservableProperty] private bool _isWeeklyKlineSelected;
     [ObservableProperty] private bool _isMonthlyKlineSelected;
+    [ObservableProperty] private bool _isYearlyKlineSelected;
     [ObservableProperty] private string _title = "点击自选标的查看走势图";
     [ObservableProperty] private string _subtitle = "";
     [ObservableProperty] private bool _isLoading;
     [ObservableProperty] private bool _hasChartData;
-    [ObservableProperty] private string _emptyOrNoticeText = "在自选列表中单击任意标的以加载当日分时或日K/周K/月K走势。";
+    [ObservableProperty] private string _emptyOrNoticeText = "在自选列表中单击任意标的以加载当日分时或日K/周K/月K/年K走势。";
 
     public IntradaySeries? CurrentSeries { get; private set; }
     public KlineSeries? CurrentKlineSeries { get; private set; }
@@ -61,7 +62,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         HasChartData = false;
         Title = "点击自选标的查看走势图";
         Subtitle = "";
-        EmptyOrNoticeText = "在自选列表中单击任意标的以加载当日分时或日K/周K/月K走势。";
+        EmptyOrNoticeText = "在自选列表中单击任意标的以加载当日分时或日K/周K/月K/年K走势。";
         SeriesChanged?.Invoke(null);
         ChartDataChanged?.Invoke();
     }
@@ -304,6 +305,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
             "DAILY" or "DAY" or "D" => ChartPeriod.Daily,
             "WEEKLY" or "WEEK" or "W" => ChartPeriod.Weekly,
             "MONTHLY" or "MONTH" or "M" => ChartPeriod.Monthly,
+            "YEARLY" or "YEAR" or "Y" => ChartPeriod.Yearly,
             _ => CurrentActiveFund is not null ? ChartPeriod.Daily : ChartPeriod.Intraday
         };
 
@@ -342,6 +344,7 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         IsDailyKlineSelected = next == ChartPeriod.Daily;
         IsWeeklyKlineSelected = next == ChartPeriod.Weekly;
         IsMonthlyKlineSelected = next == ChartPeriod.Monthly;
+        IsYearlyKlineSelected = next == ChartPeriod.Yearly;
     }
 
     private static string GetPeriodLabel(ChartPeriod period, bool isFund) => (period, isFund) switch
@@ -349,9 +352,11 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         (ChartPeriod.Daily, true) => "净值日K",
         (ChartPeriod.Weekly, true) => "净值周K",
         (ChartPeriod.Monthly, true) => "净值月K",
+        (ChartPeriod.Yearly, true) => "净值年K",
         (ChartPeriod.Daily, false) => "日K线",
         (ChartPeriod.Weekly, false) => "周K线",
         (ChartPeriod.Monthly, false) => "月K线",
+        (ChartPeriod.Yearly, false) => "年K线",
         _ => "分时图"
     };
 

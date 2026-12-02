@@ -602,10 +602,23 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             };
         }
 
+        // Tencent's native "year" endpoint returns complete multi-year history for US indices,
+        // whereas CN/HK only return 1 bar (today). For CN/HK Yearly failover, fetch monthly bars and aggregate by calendar year.
+        if (period == ChartPeriod.Yearly && instrument.Id.Market != Market.US)
+        {
+            var monthlyUrl = $"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={Uri.EscapeDataString(txCode)},month,,,320,qfq";
+            using var monthlyResp = await _httpClient.GetAsync(monthlyUrl, cancellationToken).ConfigureAwait(false);
+            monthlyResp.EnsureSuccessStatusCode();
+            var monthlyJson = await monthlyResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var monthlySeries = ParseKlinePayload(instrument.Id, txCode, ChartPeriod.Monthly, monthlyJson);
+            return AggregateMonthlyToYearly(monthlySeries, count);
+        }
+
         var periodKey = period switch
         {
             ChartPeriod.Weekly => "week",
             ChartPeriod.Monthly => "month",
+            ChartPeriod.Yearly => "year",
             _ => "day"
         };
         var limit = Math.Clamp(count, 20, 240);
@@ -615,6 +628,51 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         return ParseKlinePayload(instrument.Id, txCode, period, json);
+    }
+
+    public static KlineSeries AggregateMonthlyToYearly(KlineSeries monthlySeries, int maxBars = 80)
+    {
+        if (!monthlySeries.IsSupported || monthlySeries.Bars.Count == 0)
+        {
+            return new KlineSeries
+            {
+                InstrumentId = monthlySeries.InstrumentId,
+                Period = ChartPeriod.Yearly,
+                Source = monthlySeries.Source,
+                IsSupported = false,
+                StatusMessage = monthlySeries.StatusMessage ?? "腾讯财经暂无该标的年K数据"
+            };
+        }
+
+        var yearlyBars = new List<KlineBar>();
+        foreach (var grp in monthlySeries.Bars.OrderBy(b => b.Date).GroupBy(b => b.Date.Year))
+        {
+            var items = grp.ToList();
+            var open = items[0].Open;
+            var close = items[^1].Close;
+            var high = Math.Max(Math.Max(open, close), items.Max(b => b.High));
+            var low = Math.Min(Math.Min(open, close), items.Min(b => b.Low));
+            decimal? vol = items.Any(b => b.Volume.HasValue)
+                ? items.Sum(b => b.Volume ?? 0m)
+                : null;
+            yearlyBars.Add(new KlineBar(items[^1].Date, open, close, high, low, vol));
+        }
+
+        var limit = Math.Clamp(maxBars, 20, 240);
+        if (yearlyBars.Count > limit)
+        {
+            yearlyBars = yearlyBars.Skip(yearlyBars.Count - limit).ToList();
+        }
+
+        return new KlineSeries
+        {
+            InstrumentId = monthlySeries.InstrumentId,
+            Period = ChartPeriod.Yearly,
+            Bars = yearlyBars,
+            Source = monthlySeries.Source,
+            IsSupported = yearlyBars.Count > 0,
+            StatusMessage = yearlyBars.Count == 0 ? "腾讯财经暂无该标的年K数据" : null
+        };
     }
 
     public static KlineSeries ParseKlinePayload(InstrumentId instrumentId, string txCode, ChartPeriod period, string json)
@@ -662,6 +720,7 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         {
             ChartPeriod.Weekly => "week",
             ChartPeriod.Monthly => "month",
+            ChartPeriod.Yearly => "year",
             _ => "day"
         };
 

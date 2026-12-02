@@ -97,7 +97,8 @@ public enum ChartPeriod
     Intraday,
     Daily,
     Weekly,
-    Monthly
+    Monthly,
+    Yearly
 }
 
 public enum CalendarCoverageStatus

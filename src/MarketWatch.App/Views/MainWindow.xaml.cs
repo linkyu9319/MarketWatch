@@ -318,8 +318,13 @@ public partial class MainWindow : Window
 
         // Manual sequential date labels (no weekend/holiday gaps)
         var manualTicks = new ScottPlot.TickGenerators.NumericManual();
-        var dateFormat = series.Period == ChartPeriod.Daily ? "MM-dd" : "yy-MM";
-        var tickCount = Math.Min(6, displayCount);
+        var dateFormat = series.Period switch
+        {
+            ChartPeriod.Daily => "MM-dd",
+            ChartPeriod.Yearly => "yyyy",
+            _ => "yy-MM"
+        };
+        var tickCount = Math.Min(series.Period == ChartPeriod.Yearly ? 8 : 6, displayCount);
         if (tickCount == 1)
         {
             manualTicks.AddMajor(0, allBars[startIdx].Date.ToString(dateFormat));

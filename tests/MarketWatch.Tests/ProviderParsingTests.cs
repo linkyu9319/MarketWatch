@@ -508,6 +508,73 @@ public sealed class ProviderParsingTests
         Assert.Equal("0.920001", EastmoneyQuoteProvider.ResolveEastmoneySecId(bjInstNoHint));
     }
 
+    [Fact]
+    public void YearlyKline_ParsesEastmoneyNative_TencentUsNative_AndAggregatesCnHkMonthlyToYearly()
+    {
+        // Eastmoney klt=106 forward-adjusted yearly K-line (must safely skip negative ancient bars)
+        const string emYearlyJson = """
+        {"data":{"code":"00700","market":116,"klines":[
+          "2004-12-31,-41.329,-41.276,-40.946,-41.523,1668947012",
+          "2025-12-31,410.000,595.000,620.000,390.000,7200000000",
+          "2026-12-02,595.200,342.600,633.700,333.000,6282459760"
+        ]}}
+        """;
+        var hkTencentId = new InstrumentId(Market.HK, AssetType.Stock, "00700");
+        var emYearly = EastmoneyQuoteProvider.ParseKlinePayload(hkTencentId, ChartPeriod.Yearly, emYearlyJson);
+        Assert.True(emYearly.IsSupported);
+        Assert.Equal(ChartPeriod.Yearly, emYearly.Period);
+        Assert.Equal(2, emYearly.Bars.Count);
+        Assert.Equal(new DateOnly(2025, 12, 31), emYearly.Bars[0].Date);
+        Assert.Equal(342.600m, emYearly.Bars[1].Close);
+
+        // Tencent native US yearly payload (us.NDX)
+        const string txUsYearJson = """
+        {"code":0,"data":{"us.NDX":{"year":[
+          ["2025-12-31","21000.00","25500.00","26100.00","19500.00","100000"],
+          ["2026-12-01","25524.27","27523.77","31361.37","22841.42","314518"]
+        ]}}}
+        """;
+        var txUsYearly = TencentQuoteProvider.ParseKlinePayload(DefaultPresets.NdxId, "us.NDX", ChartPeriod.Yearly, txUsYearJson);
+        Assert.True(txUsYearly.IsSupported);
+        Assert.Equal(ChartPeriod.Yearly, txUsYearly.Period);
+        Assert.Equal(2, txUsYearly.Bars.Count);
+        Assert.Equal(27523.77m, txUsYearly.Bars[1].Close);
+
+        // Tencent CN/HK monthly -> yearly aggregation
+        var monthly = new KlineSeries
+        {
+            InstrumentId = DefaultPresets.ShCompositeId,
+            Period = ChartPeriod.Monthly,
+            Source = "Tencent",
+            IsSupported = true,
+            Bars =
+            [
+                new KlineBar(new DateOnly(2025, 1, 27), 3300m, 3350m, 3400m, 3200m, 100m),
+                new KlineBar(new DateOnly(2025, 12, 31), 3360m, 3980m, 4050m, 3310m, 250m),
+                new KlineBar(new DateOnly(2026, 1, 30), 3986m, 4120m, 4258m, 3900m, 180m),
+                new KlineBar(new DateOnly(2026, 12, 2), 3644m, 3655m, 3671m, 3455m, 220m)
+            ]
+        };
+        var aggregated = TencentQuoteProvider.AggregateMonthlyToYearly(monthly);
+        Assert.True(aggregated.IsSupported);
+        Assert.Equal(ChartPeriod.Yearly, aggregated.Period);
+        Assert.Equal(2, aggregated.Bars.Count);
+
+        Assert.Equal(new DateOnly(2025, 12, 31), aggregated.Bars[0].Date);
+        Assert.Equal(3300m, aggregated.Bars[0].Open);
+        Assert.Equal(3980m, aggregated.Bars[0].Close);
+        Assert.Equal(4050m, aggregated.Bars[0].High);
+        Assert.Equal(3200m, aggregated.Bars[0].Low);
+        Assert.Equal(350m, aggregated.Bars[0].Volume);
+
+        Assert.Equal(new DateOnly(2026, 12, 2), aggregated.Bars[1].Date);
+        Assert.Equal(3986m, aggregated.Bars[1].Open);
+        Assert.Equal(3655m, aggregated.Bars[1].Close);
+        Assert.Equal(4258m, aggregated.Bars[1].High);
+        Assert.Equal(3455m, aggregated.Bars[1].Low);
+        Assert.Equal(400m, aggregated.Bars[1].Volume);
+    }
+
     private sealed class StubKlineProvider(string name, KlineSeries series) : IQuoteProvider
     {
         public string Name => name;

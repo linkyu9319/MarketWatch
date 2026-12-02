@@ -519,6 +519,7 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
         {
             ChartPeriod.Weekly => 102,
             ChartPeriod.Monthly => 103,
+            ChartPeriod.Yearly => 106,
             _ => 101
         };
         var limit = Math.Clamp(count, 20, 240);

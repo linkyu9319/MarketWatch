@@ -600,7 +600,7 @@
                         </DockPanel>
 
                         <StackPanel Grid.Row="1" Margin="0,0,0,6">
-                            <TextBlock Text="单击卡片查看净值日K/周K/月K · 右键可设波段锚点/阈值/7天或同步持仓 · 收盘后自动校准官方净值"
+                            <TextBlock Text="单击卡片查看净值日K/周K/月K/年K · 右键可设波段锚点/阈值/7天或同步持仓 · 收盘后自动校准官方净值"
                                        FontSize="11"
                                        Foreground="{DynamicResource TextMutedBrush}"
                                        TextTrimming="CharacterEllipsis" />
@@ -631,7 +631,7 @@
                                                 ToolTip="{Binding TooltipText}">
                                             <Border.ContextMenu>
                                                 <ContextMenu>
-                                                    <MenuItem Header="查看净值K线（日K / 周K / 月K）"
+                                                    <MenuItem Header="查看净值K线（日K / 周K / 月K / 年K）"
                                                               IsEnabled="{Binding PlacementTarget.DataContext.HasValidSixDigitCode, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                               Command="{Binding PlacementTarget.Tag.InspectActiveFundChartCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                               CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
@@ -786,7 +786,7 @@
                                                                 FontSize="11"
                                                                 Margin="8,0,4,0"
                                                                 VerticalAlignment="Center"
-                                                                ToolTip="查看该基金历史官方净值合成的日K / 周K / 月K" />
+                                                                ToolTip="查看该基金历史官方净值合成的日K / 周K / 月K / 年K" />
 
                                                         <Button Content="波段"
                                                                 Command="{Binding DataContext.ConfigureSwingForActiveFundCommand, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -940,6 +940,15 @@
                                      IsChecked="{Binding IntradayChart.IsMonthlyKlineSelected, Mode=OneWay}"
                                      Command="{Binding IntradayChart.SelectPeriodCommand}"
                                      CommandParameter="Monthly"
+                                     Style="{StaticResource GroupTabRadioStyle}"
+                                     Padding="8,3"
+                                     FontSize="11.5"
+                                     Margin="0,0,3,0" />
+                        <RadioButton GroupName="ChartPeriodTabs"
+                                     Content="年K"
+                                     IsChecked="{Binding IntradayChart.IsYearlyKlineSelected, Mode=OneWay}"
+                                     Command="{Binding IntradayChart.SelectPeriodCommand}"
+                                     CommandParameter="Yearly"
                                      Style="{StaticResource GroupTabRadioStyle}"
                                      Padding="8,3"
                                      FontSize="11.5"

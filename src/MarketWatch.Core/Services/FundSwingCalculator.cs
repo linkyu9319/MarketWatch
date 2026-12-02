@@ -292,7 +292,7 @@ public static class FundSwingCalculator
     }
 
     /// <summary>
-    /// Synthesizes Daily / Weekly / Monthly Net-Worth K-line bars from official daily mutual fund NAV history
+    /// Synthesizes Daily / Weekly / Monthly / Yearly Net-Worth K-line bars from official daily mutual fund NAV history
     /// (the same approach used by Alipay / Tiantian Fund since OTC funds publish only one official closing NAV per trading day).
     /// </summary>
     public static KlineSeries BuildFundNavKlineSeries(
@@ -367,7 +367,7 @@ public static class FundSwingCalculator
                 prevWeekClose = close;
             }
         }
-        else // Monthly
+        else if (effectivePeriod == ChartPeriod.Monthly)
         {
             decimal? prevMonthClose = null;
             foreach (var grp in ordered.GroupBy(p => (p.Date.Year, p.Date.Month)))
@@ -379,6 +379,20 @@ public static class FundSwingCalculator
                 var low = Math.Min(open, pts.Min(x => x.Nav));
                 bars.Add(new KlineBar(pts[^1].Date, open, close, high, low));
                 prevMonthClose = close;
+            }
+        }
+        else // Yearly
+        {
+            decimal? prevYearClose = null;
+            foreach (var grp in ordered.GroupBy(p => p.Date.Year))
+            {
+                var pts = grp.ToList();
+                var open = prevYearClose ?? pts[0].Nav;
+                var close = pts[^1].Nav;
+                var high = Math.Max(open, pts.Max(x => x.Nav));
+                var low = Math.Min(open, pts.Min(x => x.Nav));
+                bars.Add(new KlineBar(pts[^1].Date, open, close, high, low));
+                prevYearClose = close;
             }
         }
 

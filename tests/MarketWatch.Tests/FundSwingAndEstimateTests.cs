@@ -245,6 +245,29 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
         Assert.Equal(2, monthly.Bars.Count); // Nov 2026 and Dec 2026
         Assert.Equal(1.7980m, monthly.Bars[1].Open);
         Assert.Equal(1.7832m, monthly.Bars[1].Close);
+
+        // Multi-year NAV history -> Yearly NAV K-line bars
+        var multiYearPts = new List<FundNavHistoryPoint>
+        {
+            new(new DateOnly(2025, 1, 2), 1.1000m),
+            new(new DateOnly(2025, 8, 15), 1.4200m),
+            new(new DateOnly(2025, 12, 31), 1.3500m)
+        };
+        multiYearPts.AddRange(pts);
+        var yearly = FundSwingCalculator.BuildFundNavKlineSeries(fund, multiYearPts, ChartPeriod.Yearly);
+        Assert.True(yearly.IsSupported);
+        Assert.Equal(ChartPeriod.Yearly, yearly.Period);
+        Assert.Equal(2, yearly.Bars.Count);
+        Assert.Equal(new DateOnly(2025, 12, 31), yearly.Bars[0].Date);
+        Assert.Equal(1.1000m, yearly.Bars[0].Open);
+        Assert.Equal(1.3500m, yearly.Bars[0].Close);
+        Assert.Equal(1.4200m, yearly.Bars[0].High);
+        Assert.Equal(1.1000m, yearly.Bars[0].Low);
+        Assert.Equal(new DateOnly(2026, 12, 1), yearly.Bars[1].Date);
+        Assert.Equal(1.3500m, yearly.Bars[1].Open);  // Previous year's closing NAV
+        Assert.Equal(1.7980m, yearly.Bars[1].High);
+        Assert.Equal(1.3500m, yearly.Bars[1].Low);
+        Assert.Equal(1.7832m, yearly.Bars[1].Close);
     }
 
     [Fact]
@@ -581,18 +604,32 @@ public sealed class FundSwingAndEstimateTests(WpfApplicationFixture wpf)
                     await wpf.DrainUiQueueAsync();
                     Assert.Equal(ChartPeriod.Monthly, mainVm.IntradayChart.SelectedPeriod);
 
+                    await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Yearly");
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Yearly, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.True(mainVm.IntradayChart.IsYearlyKlineSelected);
+                    Assert.Contains("年K线", mainVm.IntradayChart.Title);
+                    Assert.Contains(mainWin.IntradayPlot.Plot.GetPlottables(), p => p is ScottPlot.Plottables.CandlestickPlot);
+
                     await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Intraday");
                     await wpf.DrainUiQueueAsync();
                     Assert.Equal(ChartPeriod.Intraday, mainVm.IntradayChart.SelectedPeriod);
                     Assert.IsType<ScottPlot.AxisPanels.DateTimeXAxis>(mainWin.IntradayPlot.Plot.Axes.Bottom);
 
-                    // Verify clicking an active fund opens Fund NAV K-line (hiding Intraday tab, rendering Daily/Weekly NAV candlesticks)
+                    // Verify clicking an active fund opens Fund NAV K-line (hiding Intraday tab, rendering Daily/Weekly/Yearly NAV candlesticks)
                     mainVm.SelectGroupTabCommand.Execute("ActiveFunds");
                     mainVm.InspectActiveFundChartCommand.Execute(mainVm.ActiveFundItems[0]);
                     await wpf.DrainUiQueueAsync();
                     Assert.True(mainVm.IsIntradayDrawerOpen);
                     Assert.False(mainVm.IntradayChart.IsWatchlistMode);
                     Assert.Equal(ChartPeriod.Daily, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.True(mainVm.IntradayChart.HasChartData);
+                    Assert.Contains(mainWin.IntradayPlot.Plot.GetPlottables(), p => p is ScottPlot.Plottables.CandlestickPlot);
+
+                    await mainVm.IntradayChart.SelectPeriodCommand.ExecuteAsync("Yearly");
+                    await wpf.DrainUiQueueAsync();
+                    Assert.Equal(ChartPeriod.Yearly, mainVm.IntradayChart.SelectedPeriod);
+                    Assert.Contains("净值年K", mainVm.IntradayChart.Title);
                     Assert.True(mainVm.IntradayChart.HasChartData);
                     Assert.Contains(mainWin.IntradayPlot.Plot.GetPlottables(), p => p is ScottPlot.Plottables.CandlestickPlot);
                 }
