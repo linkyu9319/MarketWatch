@@ -103,11 +103,12 @@ public sealed class AppStateCoordinator : IDisposable
         var loadResult = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         InitialLoadResult = loadResult;
 
+        var effectiveAutoStart = _autoStartService.EnsureSyncedWithCurrentExecutable(loadResult.Settings.AutoStartEnabled);
+
         lock (_settingsLock)
         {
             _settings = loadResult.Settings;
-            // Sync auto-start display with actual registry if needed
-            _settings.AutoStartEnabled = _autoStartService.IsEnabled();
+            _settings.AutoStartEnabled = effectiveAutoStart;
             EnrichRuleHintsLocked();
         }
 

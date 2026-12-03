@@ -147,6 +147,7 @@ public interface IAutoStartService
 {
     bool IsEnabled();
     void SetEnabled(bool enabled);
+    bool EnsureSyncedWithCurrentExecutable(bool preferredEnabled) => IsEnabled();
 }
 
 public interface IAppLogger

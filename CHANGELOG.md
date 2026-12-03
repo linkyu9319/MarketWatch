@@ -2,6 +2,15 @@
 
 本文件记录 **青菜盯盘（MarketWatch）** 各正式版本的变更说明，发版工作流会自动提取对应版本段落作为 GitHub Release 说明。
 
+## v1.3.5
+
+### 修复开机自启动失效与路径自愈
+- **启动时自动修正失效或变更的开机自启路径**：当已开启开机自启动但注册表 `Run\MarketWatchDesktop` 仍指向旧版本目录或已删除的 EXE 路径时，程序启动会自动刷新为当前正在运行的 `MarketWatch.exe` 路径，彻底避免切换版本目录或移动程序后次日无法自启动。
+- **真实校验开机自启生效状态**：`IsEnabled()` 现同时校验注册表目标 EXE 文件是否真实存在以及 Windows 任务管理器（`StartupApproved\Run`）是否被用户禁用，不再对已失效的旧路径误显示“已开启”。
+- **支持从设置页重新激活任务管理器禁用的启动项**：在设置页手动开启并保存开机自启动时，同步恢复 `StartupApproved\Run` 启用标记，并自动屏蔽 `dotnet.exe` / 测试宿主进程防止误注册。
+
+**Full Changelog**: https://github.com/linkyu9319/MarketWatch/compare/v1.3.4...v1.3.5
+
 ## v1.3.4
 
 ### 尾盘提醒防误报、基金代码同步防护与年K降级保护
