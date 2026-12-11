@@ -708,6 +708,86 @@ public sealed class ProviderParsingTests
         Assert.Equal(2, intraday.Points.Count);
     }
 
+    [Fact]
+    public void FuturesMarketStatus_SplitsShfeSgeAndCmeSessionsAccuratelyAtSaturday0300AndBoundaries()
+    {
+        var calendar = new TradingCalendarService();
+        var catalog = DefaultPresets.CreateFullCatalog();
+        var xau = catalog.First(i => i.Id == DefaultPresets.LondonGoldId);        // 122.XAU (Global Spot)
+        var comex = catalog.First(i => i.Id == DefaultPresets.ComexGoldId);       // 101.GC00Y (CME)
+        var shfeAu = catalog.First(i => i.Id == DefaultPresets.ShfeGoldId);       // 113.aum (SHFE 21:00-02:30)
+        var sgeAu9999 = catalog.First(i => i.Id == DefaultPresets.ShanghaiGold9999Id); // 118.AU9999 (SGE 20:00-02:30)
+        var sgeShau = catalog.First(i => i.Id.Code == "SHAU");                    // 118.SHAU (daytime only)
+        var shfeCu = new Instrument { Id = new(Market.Futures, AssetType.Futures, "CUM"), Name = "沪铜主连", DisplayCode = "CUM", EastmoneySecIdHint = "113.cum" };
+        var dceIron = new Instrument { Id = new(Market.Futures, AssetType.Futures, "IM"), Name = "铁矿石主连", DisplayCode = "IM", EastmoneySecIdHint = "114.im" };
+
+        // 1. Key scenario: Saturday 03:00 CST (2026-12-12 03:00 +08:00 == Fri 14:00 EST)
+        // SHFE 沪金 and SGE Au99.99 closed at 02:30 -> MUST be Closed; COMEX & London Gold still open -> Trading!
+        var sat0300 = new DateTimeOffset(2026, 12, 12, 3, 0, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, sat0300, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu9999, sat0300, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, sat0300, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(xau, sat0300, calendar));
+
+        // Verify Eastmoney batch quote parsing at Saturday 03:00 CST reflects Closed/EndOfDay for SHFE & SGE vs Trading for COMEX
+        const string sat0300Json = """
+        {"data":{"diff":[
+          {"f12":"aum","f13":113,"f14":"沪金主连","f2":786.92,"f3":-3.38,"f4":-27.58,"f18":814.50,"f124":1797013800},
+          {"f12":"AU9999","f13":118,"f14":"黄金9999","f2":785.00,"f3":-3.21,"f4":-26.01,"f18":811.01,"f124":1797013800},
+          {"f12":"GC00Y","f13":101,"f14":"COMEX黄金","f2":3672.20,"f3":-1.96,"f4":-73.60,"f18":3745.80,"f124":1797015590}
+        ]}}
+        """;
+        var secMap = new Dictionary<string, List<Instrument>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["113.aum"] = [shfeAu],
+            ["118.AU9999"] = [sgeAu9999],
+            ["101.GC00Y"] = [comex]
+        };
+        var satQuotes = EastmoneyQuoteProvider.ParseBatchPayload(sat0300Json, secMap, sat0300, calendar);
+        Assert.Equal(MarketStatus.Closed, satQuotes[shfeAu.Id].MarketStatus);
+        Assert.Equal(DelayStatus.EndOfDay, satQuotes[shfeAu.Id].DelayStatus);
+        Assert.Equal(MarketStatus.Closed, satQuotes[sgeAu9999.Id].MarketStatus);
+        Assert.Equal(DelayStatus.EndOfDay, satQuotes[sgeAu9999.Id].DelayStatus);
+        Assert.Equal(MarketStatus.Trading, satQuotes[comex.Id].MarketStatus);
+
+        // 2. Saturday 02:15 CST: SHFE gold & SGE Au99.99 Friday night session still active; SHFE copper (01:00) & DCE (23:00) closed
+        var sat0215 = new DateTimeOffset(2026, 12, 12, 2, 15, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, sat0215, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu9999, sat0215, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeCu, sat0215, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(dceIron, sat0215, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, sat0215, calendar));
+
+        // 3. Weekday session boundaries: lunch break 12:00, 15:15 (SGE still open till 15:30 vs SHFE closed at 15:00), 20:30 (SGE night open vs SHFE opens 21:00)
+        var fri1200 = new DateTimeOffset(2026, 12, 11, 12, 0, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.LunchBreak, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, fri1200, calendar));
+        Assert.Equal(MarketStatus.LunchBreak, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu9999, fri1200, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, fri1200, calendar));
+
+        var fri1515 = new DateTimeOffset(2026, 12, 11, 15, 15, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, fri1515, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu9999, fri1515, calendar));
+
+        var fri2030 = new DateTimeOffset(2026, 12, 11, 20, 30, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu9999, fri2030, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, fri2030, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeShau, fri2030, calendar));
+
+        // 4. China National Day holiday (2026-10-01) & eve night (2026-09-30 21:30): domestic closed, COMEX & London Gold open
+        var cnHolidayEveNight = new DateTimeOffset(2026, 9, 30, 21, 30, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, cnHolidayEveNight, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu9999, cnHolidayEveNight, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, cnHolidayEveNight, calendar));
+
+        // 5. CME daily maintenance break (Wed 17:30 EST == Thu 06:30 CST) & US Summer DST close (Fri 17:15 EDT == Sat 05:15 CST)
+        var cmeBreak = new DateTimeOffset(2026, 12, 10, 6, 30, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, cmeBreak, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(xau, cmeBreak, calendar));
+
+        var summerSat0515 = new DateTimeOffset(2026, 7, 18, 5, 15, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, summerSat0515, calendar));
+    }
+
     private sealed class StubKlineProvider(string name, KlineSeries series) : IQuoteProvider
     {
         public string Name => name;

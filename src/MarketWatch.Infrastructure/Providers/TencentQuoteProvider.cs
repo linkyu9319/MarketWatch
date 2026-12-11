@@ -227,9 +227,7 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             quoteTime = ChinaTimeHelper.CreateChinaDateTimeOffset(d, t);
         }
 
-        var localDate = ChinaTimeHelper.GetMarketLocalDate(inst.Id.Market, receivedAt);
-        var isTradingDay = calendar.IsMarketTradingDay(inst.Id.Market, localDate);
-        var marketStatus = ChinaTimeHelper.ComputeMarketStatus(inst.Id.Market, receivedAt, isTradingDay);
+        var marketStatus = ChinaTimeHelper.ComputeInstrumentMarketStatus(inst, receivedAt, calendar);
         var delayStatus = lastPrice.HasValue
             ? InferDelayStatus(marketStatus, quoteTime, receivedAt)
             : DelayStatus.Unknown;
@@ -305,10 +303,7 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         var quoteTime = ParseTencentQuoteTime(inst.Id.Market, parts[30]);
         var currency = ExtractCurrency(inst.Id.Market, parts) ?? inst.Currency ?? ChinaTimeHelper.GetDefaultCurrency(inst.Id.Market);
 
-        var localDate = ChinaTimeHelper.GetMarketLocalDate(inst.Id.Market, receivedAt);
-        var isTradingDay = calendar.IsMarketTradingDay(inst.Id.Market, localDate);
-        var earlyClose = calendar.GetEarlyCloseTime(inst.Id.Market, localDate);
-        var marketStatus = ChinaTimeHelper.ComputeMarketStatus(inst.Id.Market, receivedAt, isTradingDay, earlyClose);
+        var marketStatus = ChinaTimeHelper.ComputeInstrumentMarketStatus(inst, receivedAt, calendar);
         var delayStatus = InferDelayStatus(marketStatus, quoteTime, receivedAt);
 
         return new Quote
