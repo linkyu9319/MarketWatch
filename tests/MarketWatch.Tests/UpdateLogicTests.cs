@@ -127,4 +127,12 @@ public sealed class UpdateLogicTests
         Assert.False(UpdateLogic.IsAllowedDownloadUri(new Uri("https://evil.example.com/file.exe")));
         Assert.False(UpdateLogic.IsAllowedDownloadUri(new Uri("https://user:pass@api.github.com/file")));
     }
+
+    [Fact]
+    public void FormatMegabytes_FormatsSingleDecimalAccuratelyWithoutLiteralOneSuffix()
+    {
+        Assert.Equal("78.6", UpdateLogic.FormatMegabytes((long)(78.6 * 1048576)));
+        Assert.Equal("4.2", UpdateLogic.FormatMegabytes((long)(4.2 * 1048576)));
+        Assert.Equal("0.0", UpdateLogic.FormatMegabytes(0));
+    }
 }

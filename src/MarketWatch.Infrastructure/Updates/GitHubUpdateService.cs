@@ -377,7 +377,7 @@ public sealed class GitHubUpdateService : IAppUpdateService, IDisposable
                     throw new InvalidDataException("安装包超过预期大小，已中止下载。");
                 ms.Write(buffer, 0, read);
                 var pct = asset.Size > 0 ? received * 100.0 / asset.Size : 0;
-                progress?.Report((received, asset.Size, $"下载中 {pct:0}% ({received / 1048576.0:0.1} / {asset.Size / 1048576.0:0.1} MB)"));
+                progress?.Report((received, asset.Size, $"下载中 {pct:0}% ({UpdateLogic.FormatMegabytes(received)} / {UpdateLogic.FormatMegabytes(asset.Size)} MB)"));
             }
 
             return ms.ToArray();

@@ -384,6 +384,9 @@ public static partial class UpdateLogic
             prerelease);
     }
 
+    public static string FormatMegabytes(long bytes) =>
+        (Math.Max(0L, bytes) / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture);
+
     [GeneratedRegex(@"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$", RegexOptions.CultureInvariant)]
     private static partial Regex SemVerRegex();
 

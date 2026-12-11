@@ -81,7 +81,7 @@ public sealed partial class UpdateDialogViewModel : ObservableObject
             if (status.PublishedAt.HasValue)
                 parts.Add($"发布于 {ChinaTimeHelper.ToChinaTime(status.PublishedAt.Value):yyyy-MM-dd HH:mm}");
             if (status.Asset is not null)
-                parts.Add($"安装包 {status.Asset.Size / 1048576.0:0.1} MB");
+                parts.Add($"安装包 {UpdateLogic.FormatMegabytes(status.Asset.Size)} MB");
 
             VersionMetaText = string.Join("  ·  ", parts);
             ReleaseNotesText = status.ReleaseNotes;
