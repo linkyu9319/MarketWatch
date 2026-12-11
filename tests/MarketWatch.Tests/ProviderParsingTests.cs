@@ -575,6 +575,139 @@ public sealed class ProviderParsingTests
         Assert.Equal(400m, aggregated.Bars[1].Volume);
     }
 
+    [Fact]
+    public void EastmoneyAndTencentFutures_ParseSearchQuotesAndSessionHoursAccurately()
+    {
+        const string searchJson = """
+        {
+          "QuotationCodeTable": {
+            "Data": [
+              {"Code":"XAU","Name":"黄金/美元","MktNum":"122","QuoteID":"122.XAU","Classify":"FORPM","SecurityTypeName":"现货"},
+              {"Code":"GC00Y","Name":"COMEX黄金","MktNum":"101","QuoteID":"101.GC00Y","Classify":"UniversalFutures","SecurityTypeName":"期货"},
+              {"Code":"aum","Name":"沪金主连","MktNum":"113","QuoteID":"113.aum","Classify":"Futures","SecurityTypeName":"期货"},
+              {"Code":"AU9999","Name":"黄金9999","MktNum":"118","QuoteID":"118.AU9999","Classify":"SGE","SecurityTypeName":"现货"},
+              {"Code":"B00Y","Name":"布伦特原油当月连续","MktNum":"112","QuoteID":"112.B00Y","Classify":"UniversalFutures","SecurityTypeName":"期货"},
+              {"Code":"IFM","Name":"沪深主连","MktNum":"220","QuoteID":"220.IFM","Classify":"CFFEX","SecurityTypeName":"期货"},
+              {"Code":"lcm","Name":"碳酸锂主连","MktNum":"225","QuoteID":"225.lcm","Classify":"GFEX","SecurityTypeName":"期货"}
+            ]
+          }
+        }
+        """;
+
+        var items = EastmoneyQuoteProvider.ParseSearchPayload(searchJson);
+        Assert.Equal(7, items.Count);
+
+        var xau = items[0].Instrument;
+        var gc = items[1].Instrument;
+        var aum = items[2].Instrument;
+        var au9999 = items[3].Instrument;
+
+        // Canonical IDs from search MUST match DefaultPresets 1-to-1 (zero duplicate rows in search)
+        Assert.Equal(DefaultPresets.LondonGoldId, xau.Id);
+        Assert.Equal("hf_XAU", xau.TencentCodeHint);
+        Assert.Equal("122.XAU", xau.EastmoneySecIdHint);
+
+        Assert.Equal(DefaultPresets.ComexGoldId, gc.Id);
+        Assert.Equal("hf_GC", gc.TencentCodeHint);
+        Assert.Equal("101.GC00Y", gc.EastmoneySecIdHint);
+
+        Assert.Equal(DefaultPresets.ShfeGoldId, aum.Id);
+        Assert.Equal("113.aum", aum.EastmoneySecIdHint); // Must preserve lowercase aum for Eastmoney push2
+
+        Assert.Equal(DefaultPresets.ShanghaiGold9999Id, au9999.Id);
+        Assert.Equal("118.AU9999", au9999.EastmoneySecIdHint);
+
+        // Eastmoney batch quote parsing preserves curated futures Name stably
+        var catalog = DefaultPresets.CreateFullCatalog();
+        var presetXau = catalog.First(i => i.Id == DefaultPresets.LondonGoldId);
+        var presetAum = catalog.First(i => i.Id == DefaultPresets.ShfeGoldId);
+        const string emBatchJson = """
+        {"data":{"diff":[
+          {"f12":"XAU","f13":122,"f14":"黄金/美元","f2":3651.98,"f3":-0.84,"f4":-30.94,"f15":3689.93,"f16":3641.46,"f17":3683.44,"f18":3682.92,"f124":1796970451},
+          {"f12":"aum","f13":113,"f14":"沪金主连","f2":786.92,"f3":-3.38,"f4":-27.58,"f15":815.00,"f16":782.00,"f17":814.00,"f18":814.50,"f124":1796970451}
+        ]}}
+        """;
+        var receivedAt = new DateTimeOffset(2026, 12, 11, 14, 28, 0, TimeSpan.FromHours(8));
+        var secMap = new Dictionary<string, List<Instrument>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["122.XAU"] = [presetXau],
+            ["113.aum"] = [presetAum]
+        };
+        var emQuotes = EastmoneyQuoteProvider.ParseBatchPayload(emBatchJson, secMap, receivedAt, new TradingCalendarService());
+        Assert.Equal(3651.98m, emQuotes[presetXau.Id].LastPrice);
+        Assert.Equal("伦敦金（现货黄金）", emQuotes[presetXau.Id].Name);
+        Assert.Equal(786.92m, emQuotes[presetAum.Id].LastPrice);
+        Assert.Equal(-3.38m, emQuotes[presetAum.Id].ChangePercent);
+
+        // Tencent hf_* comma-delimited global futures backup parsing (London Gold & COMEX Gold)
+        var presetGc = catalog.First(i => i.Id == DefaultPresets.ComexGoldId);
+        const string txHfRaw = """
+        v_hf_XAU="3651.74,-0.84,3651.74,3652.09,3689.93,3641.46,14:28:00,3682.70,3683.44,0,0,0,2026-12-11,伦敦金（现货黄金）";
+        v_hf_GC="3670.93,-2.00,3671.80,3672.20,3712.60,3662.30,14:27:49,3745.80,3704.90,0,1,1,2026-12-11,纽约黄金";
+        """;
+        var txMap = new Dictionary<string, List<Instrument>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["hf_XAU"] = [presetXau],
+            ["hf_GC"] = [presetGc]
+        };
+        var txQuotes = TencentQuoteProvider.ParseBatchPayload(txHfRaw, txMap, receivedAt, new TradingCalendarService());
+        Assert.Equal(3651.74m, txQuotes[presetXau.Id].LastPrice);
+        Assert.Equal(-0.84m, txQuotes[presetXau.Id].ChangePercent);
+        Assert.Equal(3682.70m, txQuotes[presetXau.Id].PreviousClose);
+        Assert.Equal(-30.96m, txQuotes[presetXau.Id].Change);
+        Assert.Equal(DelayStatus.NearRealtime, txQuotes[presetXau.Id].DelayStatus);
+
+        Assert.Equal(3670.93m, txQuotes[presetGc.Id].LastPrice);
+        Assert.Equal(-2.00m, txQuotes[presetGc.Id].ChangePercent);
+        Assert.Equal("纽约金（COMEX黄金）", txQuotes[presetGc.Id].Name);
+
+        // Futures 24h/night session status: Fri night & Sat 03:00 Trading; Sat 10:00 & Sun & Mon 05:30 Closed
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeMarketStatus(Market.Futures, new DateTimeOffset(2026, 12, 11, 23, 30, 0, TimeSpan.FromHours(8)), true));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeMarketStatus(Market.Futures, new DateTimeOffset(2026, 12, 12, 3, 0, 0, TimeSpan.FromHours(8)), false));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeMarketStatus(Market.Futures, new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.FromHours(8)), false));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeMarketStatus(Market.Futures, new DateTimeOffset(2026, 12, 13, 15, 0, 0, TimeSpan.FromHours(8)), false));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeMarketStatus(Market.Futures, new DateTimeOffset(2026, 12, 14, 5, 30, 0, TimeSpan.FromHours(8)), true));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeMarketStatus(Market.Futures, new DateTimeOffset(2026, 12, 14, 9, 0, 0, TimeSpan.FromHours(8)), true));
+    }
+
+    [Fact]
+    public async Task Aggregator_FuturesIntradayAndKline_RoutesToEastmoneyEvenWhenTencentIsPrimary()
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 12, 11, 14, 30, 0, TimeSpan.FromHours(8)));
+        var xau = DefaultPresets.CreateFullCatalog().First(i => i.Id == DefaultPresets.LondonGoldId);
+
+        var tencentNoFutures = new StubIntradayProvider("Tencent", new IntradaySeries
+        {
+            InstrumentId = xau.Id,
+            Source = "Tencent",
+            IsSupported = false
+        }, ProviderCapabilities.IntradayHk | ProviderCapabilities.IntradayCn | ProviderCapabilities.IntradayUs | ProviderCapabilities.Kline);
+
+        var eastmoneyWithFutures = new StubIntradayProvider("Eastmoney", new IntradaySeries
+        {
+            InstrumentId = xau.Id,
+            TradingDate = new DateOnly(2026, 12, 11),
+            PreviousClose = 3682.92m,
+            Points =
+            [
+                new IntradayPoint(new DateTimeOffset(2026, 12, 11, 14, 27, 0, TimeSpan.FromHours(8)), 3651.52m),
+                new IntradayPoint(new DateTimeOffset(2026, 12, 11, 14, 28, 0, TimeSpan.FromHours(8)), 3651.98m)
+            ],
+            Source = "Eastmoney",
+            IsSupported = true
+        }, ProviderCapabilities.IntradayHk | ProviderCapabilities.IntradayCn | ProviderCapabilities.IntradayUs | ProviderCapabilities.IntradayFutures | ProviderCapabilities.Kline);
+
+        var agg = new QuoteAggregatorService([tencentNoFutures, eastmoneyWithFutures], clock, new NullLogger())
+        {
+            PrimaryProviderName = "Tencent"
+        };
+
+        var intraday = await agg.GetIntradayAsync(xau);
+        Assert.True(intraday.IsSupported);
+        Assert.Equal("Eastmoney", intraday.Source);
+        Assert.Equal(2, intraday.Points.Count);
+    }
+
     private sealed class StubKlineProvider(string name, KlineSeries series) : IQuoteProvider
     {
         public string Name => name;
@@ -589,11 +722,13 @@ public sealed class ProviderParsingTests
             Task.FromResult(series);
     }
 
-    private sealed class StubIntradayProvider(string name, IntradaySeries series) : IQuoteProvider
+    private sealed class StubIntradayProvider(
+        string name,
+        IntradaySeries series,
+        ProviderCapabilities capabilities = ProviderCapabilities.IntradayHk | ProviderCapabilities.IntradayCn | ProviderCapabilities.IntradayUs) : IQuoteProvider
     {
         public string Name => name;
-        public ProviderCapabilities Capabilities =>
-            ProviderCapabilities.IntradayHk | ProviderCapabilities.IntradayCn | ProviderCapabilities.IntradayUs;
+        public ProviderCapabilities Capabilities => capabilities;
         public Task<IReadOnlyDictionary<InstrumentId, Quote>> GetQuotesAsync(IReadOnlyList<Instrument> instruments, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyDictionary<InstrumentId, Quote>>(new Dictionary<InstrumentId, Quote>());
         public Task<IReadOnlyList<SearchResultItem>> SearchAsync(string query, CancellationToken cancellationToken = default) =>

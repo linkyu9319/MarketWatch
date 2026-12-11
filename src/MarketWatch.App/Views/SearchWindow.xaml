@@ -52,6 +52,8 @@
             <Button Content="沪深" Command="{Binding FilterPresetsCommand}" CommandParameter="CN"
                     Style="{StaticResource SubtleButtonStyle}" Padding="10,3" Margin="0,0,6,0" />
             <Button Content="美股" Command="{Binding FilterPresetsCommand}" CommandParameter="US"
+                    Style="{StaticResource SubtleButtonStyle}" Padding="10,3" Margin="0,0,6,0" />
+            <Button Content="期货/黄金" Command="{Binding FilterPresetsCommand}" CommandParameter="FUTURES"
                     Style="{StaticResource SubtleButtonStyle}" Padding="10,3" />
         </StackPanel>
 

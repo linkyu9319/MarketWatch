@@ -15,6 +15,7 @@ public enum WatchlistGroupTab
     HK,
     CN,
     US,
+    Futures,
     MiniWindow,
     ActiveFunds
 }
@@ -37,12 +38,14 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isHkTabSelected;
     [ObservableProperty] private bool _isCnTabSelected;
     [ObservableProperty] private bool _isUsTabSelected;
+    [ObservableProperty] private bool _isFuturesTabSelected;
     [ObservableProperty] private bool _isMiniTabSelected;
     [ObservableProperty] private bool _isActiveFundsTabSelected;
     [ObservableProperty] private string _allTabLabel = "全部 (0)";
     [ObservableProperty] private string _hkTabLabel = "港股 (0)";
     [ObservableProperty] private string _cnTabLabel = "沪深 (0)";
     [ObservableProperty] private string _usTabLabel = "美股 (0)";
+    [ObservableProperty] private string _futuresTabLabel = "期货 (0)";
     [ObservableProperty] private string _miniTabLabel = "小窗 (0)";
     [ObservableProperty] private string _fundsTabLabel = "基金估值 (0)";
     [ObservableProperty] private bool _hasActiveFunds;
@@ -172,6 +175,7 @@ public sealed partial class MainViewModel : ObservableObject
         var hk = _allWatchlistItems.Count(x => x.Id.Market == Market.HK);
         var cn = _allWatchlistItems.Count(x => x.Id.Market == Market.CN);
         var us = _allWatchlistItems.Count(x => x.Id.Market == Market.US);
+        var futures = _allWatchlistItems.Count(x => x.Id.Market == Market.Futures);
         var mini = _allWatchlistItems.Count(x => x.ShowInMiniWindow);
         var funds = ActiveFundItems.Count;
 
@@ -179,6 +183,7 @@ public sealed partial class MainViewModel : ObservableObject
         HkTabLabel = $"港股 ({hk})";
         CnTabLabel = $"沪深 ({cn})";
         UsTabLabel = $"美股 ({us})";
+        FuturesTabLabel = $"期货 ({futures})";
         MiniTabLabel = $"小窗 ({mini})";
         FundsTabLabel = $"基金估值 ({funds})";
     }
@@ -201,7 +206,8 @@ public sealed partial class MainViewModel : ObservableObject
             WatchlistGroupTab.HK => "当前港股分组暂无自选标的，可点击右上角「+ 添加」搜索添加。",
             WatchlistGroupTab.CN => "当前沪深分组暂无自选标的，可点击右上角「+ 添加」搜索添加。",
             WatchlistGroupTab.US => "当前美股分组暂无自选标的，可点击右上角「+ 添加」搜索添加。",
-            _ => "自选列表为空，可点击右上角「+ 添加」添加港股、沪深或美股标的。"
+            WatchlistGroupTab.Futures => "当前期货/贵金属分组暂无自选，可点击右上角「+ 添加」→「期货/黄金」添加伦敦金、纽约金、沪金或上海金。",
+            _ => "自选列表为空，可点击右上角「+ 添加」添加港股、沪深、美股或期货/黄金标的。"
         };
 
         if (targetId.HasValue)
@@ -237,6 +243,7 @@ public sealed partial class MainViewModel : ObservableObject
         WatchlistGroupTab.HK => item.Id.Market == Market.HK,
         WatchlistGroupTab.CN => item.Id.Market == Market.CN,
         WatchlistGroupTab.US => item.Id.Market == Market.US,
+        WatchlistGroupTab.Futures => item.Id.Market == Market.Futures,
         WatchlistGroupTab.MiniWindow => item.ShowInMiniWindow,
         _ => true
     };
@@ -776,6 +783,7 @@ public sealed partial class MainViewModel : ObservableObject
             "HK" => WatchlistGroupTab.HK,
             "CN" => WatchlistGroupTab.CN,
             "US" => WatchlistGroupTab.US,
+            "FUTURES" or "GOLD" => WatchlistGroupTab.Futures,
             "MINI" or "MINIWINDOW" => WatchlistGroupTab.MiniWindow,
             "FUNDS" or "ACTIVEFUNDS" => WatchlistGroupTab.ActiveFunds,
             _ => WatchlistGroupTab.All
@@ -786,6 +794,7 @@ public sealed partial class MainViewModel : ObservableObject
         IsHkTabSelected = next == WatchlistGroupTab.HK;
         IsCnTabSelected = next == WatchlistGroupTab.CN;
         IsUsTabSelected = next == WatchlistGroupTab.US;
+        IsFuturesTabSelected = next == WatchlistGroupTab.Futures;
         IsMiniTabSelected = next == WatchlistGroupTab.MiniWindow;
         IsActiveFundsTabSelected = next == WatchlistGroupTab.ActiveFunds;
         if (IsActiveFundsTabSelected && IsIntradayDrawerOpen && IntradayChart.CurrentActiveFund is null)

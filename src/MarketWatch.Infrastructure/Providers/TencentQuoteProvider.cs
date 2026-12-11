@@ -54,9 +54,21 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             Market.HK => "hk" + code,
             Market.CN => ResolveCnCode(code),
             Market.US => ResolveUsCode(instrument.Id.AssetType, code),
+            Market.Futures => ResolveFuturesCode(code),
             _ => null
         };
     }
+
+    private static string? ResolveFuturesCode(string code) => code switch
+    {
+        "XAU" => "hf_XAU",
+        "GC00Y" or "GC" => "hf_GC",
+        "XAG" => "hf_XAG",
+        "SI00Y" or "SI" => "hf_SI",
+        "CL00Y" or "CL" => "hf_CL",
+        "B00Y" => "hf_OIL",
+        _ => null
+    };
 
     private static string ResolveCnCode(string code)
     {
@@ -153,6 +165,22 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
             if (string.IsNullOrWhiteSpace(body))
                 continue;
 
+            if (returnedKey.StartsWith("hf_", StringComparison.OrdinalIgnoreCase))
+            {
+                var csv = body.Split(',');
+                if (csv.Length < 13)
+                    continue;
+                foreach (var inst in matchedInstruments)
+                {
+                    var quote = ParseGlobalFuturesInstrument(inst, csv, receivedAt, calendar);
+                    if (quote is not null)
+                    {
+                        result[inst.Id] = quote;
+                    }
+                }
+                continue;
+            }
+
             var parts = body.Split('~');
             if (parts.Length < 35)
                 continue;
@@ -168,6 +196,68 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         }
 
         return result;
+    }
+
+    private static Quote? ParseGlobalFuturesInstrument(
+        Instrument inst,
+        string[] csv,
+        DateTimeOffset receivedAt,
+        ITradingCalendar calendar)
+    {
+        // Format: "price,pct,bid,ask,high,low,HH:mm:ss,prevClose,open,vol,bidVol,askVol,yyyy-MM-dd,name"
+        var lastPrice = ParsePositiveDecimal(csv[0]);
+        var changePercent = ParseDecimal(csv[1]);
+        var high = ParsePositiveDecimal(csv[4]);
+        var low = ParsePositiveDecimal(csv[5]);
+        var prevClose = ParsePositiveDecimal(csv[7]);
+        var open = ParsePositiveDecimal(csv[8]);
+        var change = lastPrice.HasValue && prevClose.HasValue
+            ? Math.Round(lastPrice.Value - prevClose.Value, 4, MidpointRounding.AwayFromZero)
+            : (decimal?)null;
+
+        if (!changePercent.HasValue && lastPrice.HasValue && prevClose.HasValue && prevClose.Value > 0m)
+        {
+            changePercent = Math.Round((lastPrice.Value - prevClose.Value) / prevClose.Value * 100m, 2, MidpointRounding.AwayFromZero);
+        }
+
+        DateTimeOffset? quoteTime = null;
+        if (DateOnly.TryParseExact(csv[12].Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) &&
+            TimeOnly.TryParseExact(csv[6].Trim(), "HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var t))
+        {
+            quoteTime = ChinaTimeHelper.CreateChinaDateTimeOffset(d, t);
+        }
+
+        var localDate = ChinaTimeHelper.GetMarketLocalDate(inst.Id.Market, receivedAt);
+        var isTradingDay = calendar.IsMarketTradingDay(inst.Id.Market, localDate);
+        var marketStatus = ChinaTimeHelper.ComputeMarketStatus(inst.Id.Market, receivedAt, isTradingDay);
+        var delayStatus = lastPrice.HasValue
+            ? InferDelayStatus(marketStatus, quoteTime, receivedAt)
+            : DelayStatus.Unknown;
+
+        var rawName = csv.Length >= 14 ? csv[13].Trim() : "";
+        var resolvedName = !string.IsNullOrWhiteSpace(inst.Name)
+            ? inst.Name
+            : (string.IsNullOrWhiteSpace(rawName) ? inst.DisplayCode : rawName);
+
+        return new Quote
+        {
+            InstrumentId = inst.Id,
+            Name = resolvedName,
+            Currency = inst.Currency ?? "USD",
+            LastPrice = lastPrice,
+            PreviousClose = prevClose,
+            Change = change,
+            ChangePercent = changePercent,
+            Open = open,
+            High = high,
+            Low = low,
+            QuoteTime = quoteTime,
+            ReceivedAt = receivedAt,
+            Source = "Tencent",
+            MarketStatus = marketStatus,
+            DelayStatus = delayStatus,
+            Error = lastPrice.HasValue ? null : "暂未产出最新期货报价"
+        };
     }
 
     private static Quote? ParseSingleInstrument(
@@ -431,14 +521,16 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         CancellationToken cancellationToken = default)
     {
         var txCode = ResolveTencentCode(instrument);
-        if (string.IsNullOrWhiteSpace(txCode))
+        if (string.IsNullOrWhiteSpace(txCode) ||
+            instrument.Id.Market == Market.Futures ||
+            txCode.StartsWith("hf_", StringComparison.OrdinalIgnoreCase))
         {
             return new IntradaySeries
             {
                 InstrumentId = instrument.Id,
                 Source = Name,
                 IsSupported = false,
-                StatusMessage = "无法映射该标的的腾讯分时代码"
+                StatusMessage = "腾讯财经暂不支持该标的分时曲线"
             };
         }
 
@@ -590,7 +682,9 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
         CancellationToken cancellationToken = default)
     {
         var txCode = ResolveTencentCode(instrument);
-        if (string.IsNullOrWhiteSpace(txCode))
+        if (string.IsNullOrWhiteSpace(txCode) ||
+            instrument.Id.Market == Market.Futures ||
+            txCode.StartsWith("hf_", StringComparison.OrdinalIgnoreCase))
         {
             return new KlineSeries
             {
@@ -598,7 +692,7 @@ public sealed partial class TencentQuoteProvider : IQuoteProvider
                 Period = period,
                 Source = Name,
                 IsSupported = false,
-                StatusMessage = "无法映射该标的的腾讯 K 线代码"
+                StatusMessage = "腾讯财经暂不支持该标的 K 线数据"
             };
         }
 

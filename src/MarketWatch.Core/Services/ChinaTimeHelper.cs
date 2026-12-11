@@ -68,6 +68,20 @@ public static class ChinaTimeHelper
         bool isMarketTradingDay,
         TimeOnly? earlyCloseTime = null)
     {
+        if (market == Market.Futures)
+        {
+            // Global gold/commodities & China night-session futures trade nearly continuously Mon 06:00 ~ Sat 06:00 CST.
+            var futCst = ToChinaTime(utcNow);
+            var futTime = TimeOnly.FromDateTime(futCst.DateTime);
+            if (futCst.DayOfWeek == DayOfWeek.Sunday)
+                return MarketStatus.Closed;
+            if (futCst.DayOfWeek == DayOfWeek.Saturday && futTime >= new TimeOnly(6, 0))
+                return MarketStatus.Closed;
+            if (futCst.DayOfWeek == DayOfWeek.Monday && futTime < new TimeOnly(6, 0))
+                return MarketStatus.Closed;
+            return MarketStatus.Trading;
+        }
+
         if (!isMarketTradingDay)
             return MarketStatus.Closed;
 

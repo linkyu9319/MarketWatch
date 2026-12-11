@@ -243,6 +243,14 @@
                                          Style="{StaticResource GroupTabRadioStyle}"
                                          Margin="0,0,4,0" />
                             <RadioButton GroupName="WatchlistGroupTabs"
+                                         Content="{Binding FuturesTabLabel}"
+                                         IsChecked="{Binding IsFuturesTabSelected, Mode=OneWay}"
+                                         Command="{Binding SelectGroupTabCommand}"
+                                         CommandParameter="Futures"
+                                         Style="{StaticResource GroupTabRadioStyle}"
+                                         Margin="0,0,4,0"
+                                         ToolTip="查看伦敦金、纽约金、沪金、上海金、白银、原油等期货与贵金属" />
+                            <RadioButton GroupName="WatchlistGroupTabs"
                                          Content="{Binding MiniTabLabel}"
                                          IsChecked="{Binding IsMiniTabSelected, Mode=OneWay}"
                                          Command="{Binding SelectGroupTabCommand}"
@@ -259,10 +267,11 @@
                                          ToolTip="查看主动型基金重仓股盘中推算估值" />
                         </StackPanel>
                         <TextBlock Grid.Column="1"
-                                   Text="右键标的设波段锚点 · 勾选「小窗」控展示"
+                                   Text="右键设波段 · 勾选控小窗"
                                    FontSize="11"
                                    Foreground="{DynamicResource TextMutedBrush}"
                                    VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
                                    Margin="8,0,2,0" />
                     </Grid>
                 </Border>

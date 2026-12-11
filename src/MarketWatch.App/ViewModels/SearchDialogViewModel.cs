@@ -36,7 +36,7 @@ public sealed partial class SearchDialogViewModel : ObservableObject
     [ObservableProperty] private string _queryText = "";
     [ObservableProperty] private bool _isSearching;
     [ObservableProperty] private bool _addToMiniWindow;
-    [ObservableProperty] private string _statusText = "支持按代码、中文名称或拼音搜索港股 / 沪深 / 美股，或直接从下方常用标的添加。";
+    [ObservableProperty] private string _statusText = "支持按代码、中文名称或拼音搜索港股 / 沪深 / 美股 / 期货黄金，或直接从下方常用标的添加。";
 
     public ObservableCollection<SearchResultRowViewModel> Results { get; } = new();
 
@@ -120,6 +120,7 @@ public sealed partial class SearchDialogViewModel : ObservableObject
             "HK" => Market.HK,
             "CN" => Market.CN,
             "US" => Market.US,
+            "FUTURES" or "GOLD" => Market.Futures,
             _ => null
         };
         LoadPresets(filter);
@@ -137,8 +138,16 @@ public sealed partial class SearchDialogViewModel : ObservableObject
             Results.Add(new SearchResultRowViewModel(ToSearchItem(inst, "常用预设"), existing.Contains(inst.Id)));
         }
 
+        var marketDisplay = filter switch
+        {
+            Market.HK => "港股",
+            Market.CN => "沪深",
+            Market.US => "美股",
+            Market.Futures => "期货/贵金属",
+            _ => ""
+        };
         StatusText = filter.HasValue
-            ? $"常用{filter.Value}市场标的（共 {Results.Count} 项）"
+            ? $"常用{marketDisplay}标的（共 {Results.Count} 项）"
             : $"常用多市场标的预设（共 {Results.Count} 项）";
     }
 
@@ -167,8 +176,22 @@ public sealed partial class SearchDialogViewModel : ObservableObject
     private static SearchResultItem ToSearchItem(Instrument inst, string source) => new()
     {
         Instrument = inst,
-        MarketLabel = inst.Id.Market switch { Market.HK => "港股", Market.CN => "沪深", Market.US => "美股", _ => "" },
-        SecurityTypeLabel = inst.Id.AssetType switch { AssetType.Index => "指数", AssetType.Etf => "ETF", _ => "股票" },
+        MarketLabel = inst.Id.Market switch
+        {
+            Market.HK => "港股",
+            Market.CN => "沪深",
+            Market.US => "美股",
+            Market.Futures => "期货/贵金属",
+            _ => ""
+        },
+        SecurityTypeLabel = inst.Id.AssetType switch
+        {
+            AssetType.Index => "指数",
+            AssetType.Etf => "ETF",
+            AssetType.Futures => "期货",
+            AssetType.Spot => "现货",
+            _ => "股票"
+        },
         Source = source
     };
 }

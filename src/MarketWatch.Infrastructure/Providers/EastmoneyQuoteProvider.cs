@@ -35,6 +35,7 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
         ProviderCapabilities.IntradayHk |
         ProviderCapabilities.IntradayCn |
         ProviderCapabilities.IntradayUs |
+        ProviderCapabilities.IntradayFutures |
         ProviderCapabilities.Kline;
 
     public static string? ResolveEastmoneySecId(Instrument instrument)
@@ -48,9 +49,34 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
             Market.HK => ResolveHkSecId(instrument.Id.AssetType, code),
             Market.CN => ResolveCnSecId(code),
             Market.US => ResolveUsSecId(instrument.Id.AssetType, code),
+            Market.Futures => ResolveFuturesSecId(code),
             _ => null
         };
     }
+
+    private static string? ResolveFuturesSecId(string code) => code switch
+    {
+        "XAU" => "122.XAU",
+        "XAG" => "122.XAG",
+        "XPT" => "122.XPT",
+        "XPD" => "122.XPD",
+        "GC00Y" or "GC" => "101.GC00Y",
+        "SI00Y" or "SI" => "101.SI00Y",
+        "HG00Y" or "HG" => "101.HG00Y",
+        "CL00Y" or "CL" => "102.CL00Y",
+        "NG00Y" or "NG" => "102.NG00Y",
+        "B00Y" => "112.B00Y",
+        "CN00Y" => "104.CN00Y",
+        "AUM" or "AU0" => "113.aum",
+        "AGM" or "AG0" => "113.agm",
+        "CUM" or "CU0" => "113.cum",
+        "SCM" or "SC0" => "142.scm",
+        "AU9999" => "118.AU9999",
+        "AUTD" => "118.AUTD",
+        "SHAU" => "118.SHAU",
+        "AG999" => "118.AG999",
+        _ => null
+    };
 
     private static string ResolveHkSecId(AssetType assetType, string code)
     {
@@ -176,10 +202,14 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
                     ? TencentQuoteProvider.InferDelayStatus(marketStatus, quoteTime, receivedAt)
                     : DelayStatus.Unknown;
 
+                var resolvedName = inst.Id.Market == Market.Futures && !string.IsNullOrWhiteSpace(inst.Name)
+                    ? inst.Name
+                    : (string.IsNullOrWhiteSpace(nameRaw) ? inst.Name : nameRaw.Trim());
+
                 result[inst.Id] = new Quote
                 {
                     InstrumentId = inst.Id,
-                    Name = string.IsNullOrWhiteSpace(nameRaw) ? inst.Name : nameRaw.Trim(),
+                    Name = resolvedName,
                     Currency = inst.Currency ?? ChinaTimeHelper.GetDefaultCurrency(inst.Id.Market),
                     LastPrice = lastPrice,
                     PreviousClose = prevClose,
@@ -406,6 +436,127 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
                     SecurityTypeLabel = string.IsNullOrWhiteSpace(secTypeName) ? "美股" : secTypeName,
                     Source = "Eastmoney"
                 };
+            case "122": // Global spot precious metals (London Gold XAU, London Silver XAG, etc.)
+                return new SearchResultItem
+                {
+                    Instrument = new Instrument
+                    {
+                        Id = new InstrumentId(Market.Futures, AssetType.Spot, code),
+                        Name = code switch { "XAU" => "伦敦金（现货黄金）", "XAG" => "伦敦银（现货白银）", _ => name },
+                        DisplayCode = code,
+                        Currency = "USD",
+                        TencentCodeHint = code is "XAU" or "XAG" ? "hf_" + code : null,
+                        EastmoneySecIdHint = quoteId
+                    },
+                    MarketLabel = "国际贵金属",
+                    SecurityTypeLabel = "现货",
+                    Source = "Eastmoney"
+                };
+            case "123": // Hong Kong precious metals (e.g., 港伦敦金 HLAU)
+                return new SearchResultItem
+                {
+                    Instrument = new Instrument
+                    {
+                        Id = new InstrumentId(Market.Futures, AssetType.Spot, code),
+                        Name = name,
+                        DisplayCode = code,
+                        Currency = "HKD",
+                        EastmoneySecIdHint = quoteId
+                    },
+                    MarketLabel = "港贵金属",
+                    SecurityTypeLabel = "现货",
+                    Source = "Eastmoney"
+                };
+            case "118": // Shanghai Gold Exchange spot (Au99.99, Au(T+D), SHAU, Ag999)
+                return new SearchResultItem
+                {
+                    Instrument = new Instrument
+                    {
+                        Id = new InstrumentId(Market.Futures, AssetType.Spot, code),
+                        Name = name,
+                        DisplayCode = code,
+                        Currency = "CNY",
+                        EastmoneySecIdHint = quoteId
+                    },
+                    MarketLabel = "上海金交所",
+                    SecurityTypeLabel = "现货",
+                    Source = "Eastmoney"
+                };
+            case "101": // COMEX (Gold GC00Y, Silver SI00Y, Copper HG00Y)
+            case "102": // NYMEX (WTI Crude CL00Y, Natural Gas NG00Y)
+            case "103": // CBOT
+            case "104": // SGX (FTSE China A50 CN00Y)
+            case "108": // LME / Overseas futures
+            case "109":
+            case "110":
+            case "111":
+            case "112": // ICE Brent Crude (B00Y)
+            {
+                var txFutHint = code switch
+                {
+                    "GC00Y" => "hf_GC",
+                    "SI00Y" => "hf_SI",
+                    "CL00Y" => "hf_CL",
+                    "B00Y" => "hf_OIL",
+                    _ => null
+                };
+                var exLabel = mktNum switch
+                {
+                    "101" => "COMEX",
+                    "102" => "NYMEX",
+                    "103" => "CBOT",
+                    "104" => "SGX",
+                    "112" => "ICE",
+                    _ => "外盘期货"
+                };
+                return new SearchResultItem
+                {
+                    Instrument = new Instrument
+                    {
+                        Id = new InstrumentId(Market.Futures, AssetType.Futures, code),
+                        Name = name,
+                        DisplayCode = code,
+                        Currency = "USD",
+                        TencentCodeHint = txFutHint,
+                        EastmoneySecIdHint = quoteId
+                    },
+                    MarketLabel = exLabel,
+                    SecurityTypeLabel = "外盘期货",
+                    Source = "Eastmoney"
+                };
+            }
+            case "113": // SHFE (上期所: 沪金主连 aum, 沪银主连 agm, 沪铜主连 cum)
+            case "114": // DCE (大商所)
+            case "115": // CZCE (郑商所)
+            case "142": // INE (上期能源: 原油主连 scm)
+            case "220": // CFFEX (中金所: 沪深主连 IFM)
+            case "225": // GFEX (广期所: 碳酸锂主连 lcm)
+            {
+                var cnFutLabel = mktNum switch
+                {
+                    "113" => "上期所",
+                    "114" => "大商所",
+                    "115" => "郑商所",
+                    "142" => "上期能源",
+                    "220" => "中金所",
+                    "225" => "广期所",
+                    _ => "国内期货"
+                };
+                return new SearchResultItem
+                {
+                    Instrument = new Instrument
+                    {
+                        Id = new InstrumentId(Market.Futures, AssetType.Futures, code),
+                        Name = name,
+                        DisplayCode = code,
+                        Currency = "CNY",
+                        EastmoneySecIdHint = quoteId
+                    },
+                    MarketLabel = cnFutLabel,
+                    SecurityTypeLabel = "国内期货",
+                    Source = "Eastmoney"
+                };
+            }
             default:
                 return null;
         }

@@ -10,6 +10,10 @@ public static class DefaultPresets
     public static readonly InstrumentId ShCompositeId = new(Market.CN, AssetType.Index, "SH000001");
     public static readonly InstrumentId NdxId = new(Market.US, AssetType.Index, "NDX");
     public static readonly InstrumentId QqqId = new(Market.US, AssetType.Etf, "QQQ");
+    public static readonly InstrumentId LondonGoldId = new(Market.Futures, AssetType.Spot, "XAU");
+    public static readonly InstrumentId ComexGoldId = new(Market.Futures, AssetType.Futures, "GC00Y");
+    public static readonly InstrumentId ShfeGoldId = new(Market.Futures, AssetType.Futures, "AUM");
+    public static readonly InstrumentId ShanghaiGold9999Id = new(Market.Futures, AssetType.Spot, "AU9999");
 
     public static List<Instrument> CreateDefaultWatchlist() =>
     [
@@ -90,7 +94,19 @@ public static class DefaultPresets
         // US Stocks & ETFs
         new() { Id = new(Market.US, AssetType.Stock, "NVDA"), Name = "英伟达", DisplayCode = "NVDA", Currency = "USD", TencentCodeHint = "usNVDA", EastmoneySecIdHint = "105.NVDA" },
         new() { Id = new(Market.US, AssetType.Stock, "AAPL"), Name = "苹果", DisplayCode = "AAPL", Currency = "USD", TencentCodeHint = "usAAPL", EastmoneySecIdHint = "105.AAPL" },
-        new() { Id = QqqId, Name = "纳指100ETF-QQQ", DisplayCode = "QQQ", Currency = "USD", TencentCodeHint = "usQQQ", EastmoneySecIdHint = "105.QQQ" }
+        new() { Id = QqqId, Name = "纳指100ETF-QQQ", DisplayCode = "QQQ", Currency = "USD", TencentCodeHint = "usQQQ", EastmoneySecIdHint = "105.QQQ" },
+        // Futures & Precious Metals (London Gold, COMEX Gold, Shanghai Gold, Silver, Crude Oil)
+        new() { Id = LondonGoldId, Name = "伦敦金（现货黄金）", DisplayCode = "XAU", Currency = "USD", TencentCodeHint = "hf_XAU", EastmoneySecIdHint = "122.XAU" },
+        new() { Id = ComexGoldId, Name = "纽约金（COMEX黄金）", DisplayCode = "COMEX GC", Currency = "USD", TencentCodeHint = "hf_GC", EastmoneySecIdHint = "101.GC00Y" },
+        new() { Id = ShfeGoldId, Name = "沪金主连（上期所）", DisplayCode = "SHFE AU", Currency = "CNY", EastmoneySecIdHint = "113.aum" },
+        new() { Id = ShanghaiGold9999Id, Name = "上海金（Au99.99现货）", DisplayCode = "Au99.99", Currency = "CNY", EastmoneySecIdHint = "118.AU9999" },
+        new() { Id = new(Market.Futures, AssetType.Spot, "SHAU"), Name = "上海金基准（SHAU）", DisplayCode = "SHAU", Currency = "CNY", EastmoneySecIdHint = "118.SHAU" },
+        new() { Id = new(Market.Futures, AssetType.Spot, "AUTD"), Name = "黄金T+D（上金所）", DisplayCode = "Au(T+D)", Currency = "CNY", EastmoneySecIdHint = "118.AUTD" },
+        new() { Id = new(Market.Futures, AssetType.Spot, "XAG"), Name = "伦敦银（现货白银）", DisplayCode = "XAG", Currency = "USD", TencentCodeHint = "hf_XAG", EastmoneySecIdHint = "122.XAG" },
+        new() { Id = new(Market.Futures, AssetType.Futures, "SI00Y"), Name = "纽约银（COMEX白银）", DisplayCode = "COMEX SI", Currency = "USD", TencentCodeHint = "hf_SI", EastmoneySecIdHint = "101.SI00Y" },
+        new() { Id = new(Market.Futures, AssetType.Futures, "AGM"), Name = "沪银主连（上期所）", DisplayCode = "SHFE AG", Currency = "CNY", EastmoneySecIdHint = "113.agm" },
+        new() { Id = new(Market.Futures, AssetType.Futures, "CL00Y"), Name = "WTI原油（NYMEX）", DisplayCode = "WTI CL", Currency = "USD", TencentCodeHint = "hf_CL", EastmoneySecIdHint = "102.CL00Y" },
+        new() { Id = new(Market.Futures, AssetType.Futures, "B00Y"), Name = "布伦特原油主连", DisplayCode = "BRENT", Currency = "USD", TencentCodeHint = "hf_OIL", EastmoneySecIdHint = "112.B00Y" }
     ];
 
     public static List<ReminderRule> CreateDefaultReminderRules() =>

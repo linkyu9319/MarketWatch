@@ -4,14 +4,17 @@ public enum Market
 {
     HK,
     CN,
-    US
+    US,
+    Futures
 }
 
 public enum AssetType
 {
     Index,
     Stock,
-    Etf
+    Etf,
+    Futures,
+    Spot
 }
 
 public enum MarketStatus
@@ -89,7 +92,8 @@ public enum ProviderCapabilities
     IntradayHk = 1 << 2,
     IntradayCn = 1 << 3,
     IntradayUs = 1 << 4,
-    Kline = 1 << 5
+    Kline = 1 << 5,
+    IntradayFutures = 1 << 6
 }
 
 public enum ChartPeriod

@@ -242,6 +242,7 @@ public sealed class QuoteAggregatorService : IQuoteAggregator
             Market.HK => ProviderCapabilities.IntradayHk,
             Market.CN => ProviderCapabilities.IntradayCn,
             Market.US => ProviderCapabilities.IntradayUs,
+            Market.Futures => ProviderCapabilities.IntradayFutures,
             _ => ProviderCapabilities.None
         };
 

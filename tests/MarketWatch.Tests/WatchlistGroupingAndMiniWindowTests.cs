@@ -371,6 +371,56 @@ public sealed class WatchlistGroupingAndMiniWindowTests(WpfApplicationFixture wp
             }
         });
 
+    [Fact]
+    public Task FuturesGroupTabAndSearchPresets_FilterCountAndDisplayBadgesCleanly() =>
+        wpf.RunOnUiAsync(async () =>
+        {
+            var dir = Directory.CreateTempSubdirectory("MarketWatch_FuturesTab_");
+            try
+            {
+                var clock = new FakeClock(new DateTimeOffset(2026, 12, 11, 14, 30, 0, TimeSpan.FromHours(8)));
+                var logger = new NullLogger();
+                var calendar = new TradingCalendarService();
+                var settings = new JsonSettingsStore(logger, dir.FullName);
+                var history = new JsonHistoryStore(logger, dir.FullName);
+                var desktop = new FakeDesktop();
+                var quotes = new QuoteAggregatorService([], clock, logger);
+
+                using var coordinator = new AppStateCoordinator(clock, quotes, calendar, settings, history, desktop, desktop, logger);
+                await coordinator.InitializeAsync();
+
+                var mainVm = new MainViewModel(coordinator, clock, new ThemeManager(), new StubUpdateService());
+                Assert.Equal("期货 (0)", mainVm.FuturesTabLabel);
+
+                // Filter SearchDialogViewModel presets by FUTURES -> lists curated gold/silver/crude oil items
+                var searchVm = new SearchDialogViewModel(coordinator);
+                searchVm.FilterPresetsCommand.Execute("FUTURES");
+                Assert.True(searchVm.Results.Count >= 10);
+                Assert.Contains(searchVm.Results, r => r.Instrument.Id == DefaultPresets.LondonGoldId);
+                Assert.Contains(searchVm.Results, r => r.Instrument.Id == DefaultPresets.ComexGoldId);
+                Assert.Contains(searchVm.Results, r => r.Instrument.Id == DefaultPresets.ShfeGoldId);
+                Assert.Contains(searchVm.Results, r => r.Instrument.Id == DefaultPresets.ShanghaiGold9999Id);
+
+                // Add London Gold (Spot) and SHFE Gold (Futures) to watchlist
+                var xauRow = searchVm.Results.First(r => r.Instrument.Id == DefaultPresets.LondonGoldId);
+                var aumRow = searchVm.Results.First(r => r.Instrument.Id == DefaultPresets.ShfeGoldId);
+                await searchVm.AddInstrumentCommand.ExecuteAsync(xauRow);
+                await searchVm.AddInstrumentCommand.ExecuteAsync(aumRow);
+                await wpf.DrainUiQueueAsync();
+
+                Assert.Equal("期货 (2)", mainVm.FuturesTabLabel);
+                mainVm.SelectGroupTabCommand.Execute("Futures");
+                Assert.True(mainVm.IsFuturesTabSelected);
+                Assert.Equal(2, mainVm.WatchlistItems.Count);
+                Assert.Equal("现货", mainVm.WatchlistItems[0].MarketBadge);
+                Assert.Equal("期货", mainVm.WatchlistItems[1].MarketBadge);
+            }
+            finally
+            {
+                try { dir.Delete(recursive: true); } catch { }
+            }
+        });
+
     private sealed class FailableSettingsStore(ISettingsStore inner) : ISettingsStore
     {
         public bool FailNextSave { get; set; }

@@ -62,6 +62,7 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
             Market.HK => "港",
             Market.CN => "沪深",
             Market.US => "美",
+            Market.Futures => instrument.Id.AssetType == AssetType.Spot ? "现货" : "期货",
             _ => ""
         };
         _directionBrush = themeManager.GetDirectionBrush(null);
