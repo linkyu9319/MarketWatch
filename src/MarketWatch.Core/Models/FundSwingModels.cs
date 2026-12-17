@@ -9,6 +9,8 @@ public enum SwingSignalState
 
 public sealed class FundHolding
 {
+    public const decimal MaxWeightPercent = 1000m;
+
     public InstrumentId InstrumentId { get; set; }
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -85,6 +87,24 @@ public sealed class ActiveFundConfig
     public DateTimeOffset? LastSyncedAt { get; set; }
 
     /// <summary>
+    /// Timestamp of the last official confirmed NAV update (independent of holdings-only syncs).
+    /// </summary>
+    public DateTimeOffset? LastNavUpdatedAt { get; set; }
+
+    /// <summary>
+    /// In-memory order of the most recent accepted NAV observation, including unchanged values,
+    /// used to order same-day official NAV corrections independently of holdings syncs.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long NavUpdateSequence { get; set; }
+
+    /// <summary>
+    /// In-memory revision for official profile requests and manual name, position or holding edits.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long ProfileUpdateSequence { get; set; }
+
+    /// <summary>
     /// Target buy threshold in percent (e.g., -3.5 means trigger BuyZone when <= -3.5%).
     /// </summary>
     public decimal? BuyThresholdPercent { get; set; }
@@ -116,6 +136,9 @@ public sealed class ActiveFundConfig
         IsEtfFeeder = IsEtfFeeder,
         HoldingsReportDate = HoldingsReportDate,
         LastSyncedAt = LastSyncedAt,
+        LastNavUpdatedAt = LastNavUpdatedAt,
+        NavUpdateSequence = NavUpdateSequence,
+        ProfileUpdateSequence = ProfileUpdateSequence,
         BuyThresholdPercent = BuyThresholdPercent,
         SellThresholdPercent = SellThresholdPercent,
         LastAddPositionDate = LastAddPositionDate,
@@ -174,7 +197,8 @@ public sealed record HoldingQuoteContribution(
     decimal? LastPrice,
     decimal? ChangePercent,
     bool IsIncluded,
-    string? Source);
+    string? Source,
+    bool IsMarketClosedReference = false);
 
 public sealed record ActiveFundEstimateResult(
     ActiveFundConfig Fund,
@@ -201,7 +225,7 @@ public sealed record ActiveFundEstimateResult(
     public decimal? EffectiveNav =>
         IsOfficialNavConfirmedForLatestQuoteDay && OfficialConfirmedNav.HasValue
             ? OfficialConfirmedNav
-            : EstimatedNav ?? (Fund.LastConfirmedNav is > 0m ? Fund.LastConfirmedNav : null);
+            : EstimatedNav ?? OfficialConfirmedNav;
 }
 
 public sealed record SwingClosingAlertItem(

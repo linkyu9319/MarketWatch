@@ -22,6 +22,7 @@ public enum MarketStatus
     Unknown,
     Trading,
     PreMarket,
+    SessionBreak,
     LunchBreak,
     AfterHours,
     Closed,

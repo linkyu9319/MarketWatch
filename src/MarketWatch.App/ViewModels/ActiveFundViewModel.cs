@@ -155,7 +155,9 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
         var qtPart = result.LatestQuoteTime.HasValue
             ? $" · {ChinaTimeHelper.ToChinaTime(result.LatestQuoteTime.Value):HH:mm:ss}"
             : "";
-        CoverageSummaryText = $"已统计 {result.PricedHoldingsCount}/{result.TotalHoldingsCount} 只 · 权重 {result.CoveredWeightPercent:0.00}% · 仓位 {Config.PositionFactor * 100m:0.##}%{reportPart}{qtPart}";
+        CoverageSummaryText = !IsOfficialConfirmed && result.PricedHoldingsCount == 0 && result.TotalHoldingsCount > 0
+            ? $"有效实时行情不足（0/{result.TotalHoldingsCount} 只）· 等待刷新 · 仓位 {Config.PositionFactor * 100m:0.##}%{reportPart}"
+            : $"已统计 {result.PricedHoldingsCount}/{result.TotalHoldingsCount} 只 · 权重 {result.CoveredWeightPercent:0.00}% · 仓位 {Config.PositionFactor * 100m:0.##}%{reportPart}{qtPart}";
 
         AnchorBadgeText = result.Swing.BadgeText;
         HasAnchorBadge = !string.IsNullOrWhiteSpace(result.Swing.BadgeText);
@@ -206,7 +208,7 @@ public sealed partial class ActiveFundEstimateViewModel : ObservableObject
                 PriceText = priceStr,
                 ChangePercentText = pctStr,
                 DirectionBrush = _themeManager.GetDirectionBrush(h.ChangePercent),
-                StatusText = h.IsIncluded ? "计入" : "待刷新"
+                StatusText = h.IsIncluded ? "计入" : (h.IsMarketClosedReference ? "休市参考" : (h.LastPrice.HasValue ? "行情过期" : "待刷新"))
             });
 
             tipLines.Add($"  · {h.Code} {h.Name}（权重 {h.WeightPercent:0.00}%）：{pctStr}");

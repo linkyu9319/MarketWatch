@@ -231,7 +231,10 @@ public sealed partial class IntradayChartViewModel : ObservableObject
         else if (series.Points.Count <= 1)
         {
             HasChartData = false;
-            var dateText = series.TradingDate.HasValue ? $"{series.TradingDate.Value:yyyy-MM-dd}" : "当日";
+            var singleDate = series.Points.Count == 1
+                ? ChinaTimeHelper.GetChinaDate(series.Points[0].Timestamp)
+                : series.TradingDate;
+            var dateText = singleDate.HasValue ? $"{singleDate.Value:yyyy-MM-dd}" : "当日";
             Subtitle = $"{dateText} · 来源：{sourceLabel} · 昨收：{FormatPrice(series.PreviousClose, fourDecimals: false)}";
             EmptyOrNoticeText = series.StatusMessage ?? "当前尚未开盘或暂无足够分时点位。";
         }
@@ -240,9 +243,14 @@ public sealed partial class IntradayChartViewModel : ObservableObject
             HasChartData = true;
             var firstPt = ChinaTimeHelper.ToChinaTime(series.Points[0].Timestamp);
             var lastPt = ChinaTimeHelper.ToChinaTime(series.Points[^1].Timestamp);
+            var firstDate = DateOnly.FromDateTime(firstPt.DateTime);
+            var lastDate = DateOnly.FromDateTime(lastPt.DateTime);
+            var timeSpanText = firstDate == lastDate
+                ? $"{firstDate:yyyy-MM-dd} · {firstPt:HH:mm}~{lastPt:HH:mm}"
+                : $"{firstPt:MM-dd HH:mm} ~ {lastPt:MM-dd HH:mm}";
             var minP = series.Points.Min(p => p.Price);
             var maxP = series.Points.Max(p => p.Price);
-            Subtitle = $"{series.TradingDate:yyyy-MM-dd} · {firstPt:HH:mm}~{lastPt:HH:mm} ({series.Points.Count}点) · 昨收 {FormatPrice(series.PreviousClose, false)} · 高 {FormatPrice(maxP, false)} / 低 {FormatPrice(minP, false)} · 来源：{sourceLabel}";
+            Subtitle = $"{timeSpanText} ({series.Points.Count}点) · 昨收 {FormatPrice(series.PreviousClose, false)} · 高 {FormatPrice(maxP, false)} / 低 {FormatPrice(minP, false)} · 来源：{sourceLabel}";
             EmptyOrNoticeText = "";
         }
 

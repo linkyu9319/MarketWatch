@@ -10,6 +10,10 @@ public sealed class PriceAlertEvaluator
 {
     private sealed class RuleRuntimeState
     {
+        public InstrumentId InstrumentId { get; init; }
+        public AlertMetric Metric { get; init; }
+        public AlertDirection Direction { get; init; }
+        public decimal Threshold { get; init; }
         public decimal? LastObservedValue { get; set; }
         public DateTimeOffset? LastObservedQuoteTime { get; set; }
         public DateTimeOffset? LastTriggeredAtUtc { get; set; }
@@ -18,6 +22,7 @@ public sealed class PriceAlertEvaluator
 
     private readonly Dictionary<string, RuleRuntimeState> _states = new(StringComparer.Ordinal);
     private readonly object _sync = new();
+    private static readonly TimeSpan MaxFutureClockSkew = TimeSpan.FromMinutes(2);
 
     public static bool IsQuoteFreshForAlert(Quote quote, DateTimeOffset utcNow)
     {
@@ -31,18 +36,53 @@ public sealed class PriceAlertEvaluator
         if (quote.DelayStatus == DelayStatus.Stale)
             return false;
 
-        // Data must have been received recently
-        if (utcNow - quote.ReceivedAt > TimeSpan.FromMinutes(3))
+        // Reject future timestamps before they can advance the rule's high-water mark.
+        var receiveAge = utcNow - quote.ReceivedAt;
+        var quoteAge = utcNow - quote.QuoteTime.Value;
+        if (receiveAge < -MaxFutureClockSkew || quoteAge < -MaxFutureClockSkew ||
+            receiveAge > TimeSpan.FromMinutes(3))
             return false;
 
         // During active trading, reject severely stale exchange timestamps
         if (quote.MarketStatus == MarketStatus.Trading)
         {
-            if (utcNow - quote.QuoteTime.Value > TimeSpan.FromMinutes(20))
+            if (quoteAge > TimeSpan.FromMinutes(20))
                 return false;
         }
 
         return true;
+    }
+
+    public void SyncRules(IReadOnlyList<PriceAlertRule> rules)
+    {
+        lock (_sync)
+        {
+            SyncRulesLocked(rules);
+        }
+    }
+
+    private void SyncRulesLocked(IReadOnlyList<PriceAlertRule> rules)
+    {
+        var enabledById = new Dictionary<string, PriceAlertRule>(StringComparer.Ordinal);
+        foreach (var rule in rules)
+        {
+            if (rule is not null && rule.IsEnabled && !string.IsNullOrWhiteSpace(rule.Id))
+            {
+                enabledById[rule.Id] = rule;
+            }
+        }
+
+        foreach (var (id, state) in _states.ToList())
+        {
+            if (!enabledById.TryGetValue(id, out var rule) ||
+                state.InstrumentId != rule.InstrumentId ||
+                state.Metric != rule.Metric ||
+                state.Direction != rule.Direction ||
+                state.Threshold != rule.Threshold)
+            {
+                _states.Remove(id);
+            }
+        }
     }
 
     public IReadOnlyList<PriceAlertRecord> Evaluate(
@@ -54,12 +94,8 @@ public sealed class PriceAlertEvaluator
 
         lock (_sync)
         {
-            // Prune deleted rules
-            var activeIds = rules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var staleId in _states.Keys.Where(id => !activeIds.Contains(id)).ToList())
-            {
-                _states.Remove(staleId);
-            }
+            // Prune deleted, disabled, or condition-modified rules so stale baselines never cause false crossings
+            SyncRulesLocked(rules);
 
             foreach (var rule in rules)
             {
@@ -87,6 +123,10 @@ public sealed class PriceAlertEvaluator
                 {
                     state = new RuleRuntimeState
                     {
+                        InstrumentId = rule.InstrumentId,
+                        Metric = rule.Metric,
+                        Direction = rule.Direction,
+                        Threshold = rule.Threshold,
                         LastObservedValue = current,
                         LastObservedQuoteTime = quote.QuoteTime,
                         NeedsRearm = IsAlreadyBeyondThreshold(rule.Direction, current, rule.Threshold)

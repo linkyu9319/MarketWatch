@@ -21,6 +21,27 @@ public sealed class PriceAlertEvaluatorTests
             Error = err
         };
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FutureTimestamps_NeverTriggerOrBlockLaterCrossing(bool futureExchangeTime)
+    {
+        var evaluator = new PriceAlertEvaluator();
+        var rule = new PriceAlertRule { InstrumentId = DefaultPresets.HstechId };
+        var now = DateTimeOffset.UtcNow;
+        IReadOnlyList<PriceAlertRecord> Evaluate(Quote q) =>
+            evaluator.Evaluate([rule], new Dictionary<InstrumentId, Quote> { [rule.InstrumentId] = q }, now);
+        Assert.Empty(Evaluate(MakeQuote(100m, 0m, now)));
+        var normal = MakeQuote(97m, -3m, now) with { QuoteTime = now, MarketStatus = MarketStatus.Closed };
+        Quote Ahead(TimeSpan skew) => futureExchangeTime
+            ? normal with { QuoteTime = now + skew }
+            : normal with { ReceivedAt = now + skew };
+        Assert.True(PriceAlertEvaluator.IsQuoteFreshForAlert(Ahead(TimeSpan.FromMinutes(2)), now));
+        Assert.False(PriceAlertEvaluator.IsQuoteFreshForAlert(Ahead(TimeSpan.FromSeconds(121)), now));
+        Assert.Empty(Evaluate(Ahead(TimeSpan.FromHours(2))));
+        Assert.Single(Evaluate(normal));
+    }
+
     [Fact]
     public void CrossBelow_TriggersOnce_RespectsRearmAndCooldown()
     {
@@ -192,5 +213,70 @@ public sealed class PriceAlertEvaluatorTests
             DelayStatus = DelayStatus.Delayed
         };
         Assert.Empty(eval.Evaluate([rule], new Dictionary<InstrumentId, Quote> { [rule.InstrumentId] = validDelayed }, t1));
+    }
+
+    [Fact]
+    public void SyncRules_ClearsDisabledDeletedOrChangedRuleState_WhilePreservingUnchangedRuleCooldownAndRearm()
+    {
+        var eval = new PriceAlertEvaluator();
+        var ruleA = new PriceAlertRule
+        {
+            Id = "rule-a",
+            InstrumentId = DefaultPresets.HstechId,
+            InstrumentName = "恒生科技指数",
+            Metric = AlertMetric.Price,
+            Direction = AlertDirection.CrossAbove,
+            Threshold = 100m,
+            CooldownMinutes = 5,
+            IsEnabled = true
+        };
+        var ruleB = new PriceAlertRule
+        {
+            Id = "rule-b",
+            InstrumentId = DefaultPresets.HstechId,
+            InstrumentName = "恒生科技指数",
+            Metric = AlertMetric.Price,
+            Direction = AlertDirection.CrossAbove,
+            Threshold = 100m,
+            CooldownMinutes = 5,
+            IsEnabled = true
+        };
+
+        var t0 = new DateTimeOffset(2026, 12, 17, 2, 0, 0, TimeSpan.Zero);
+        // Tick 1: baseline 94 for both rules
+        Assert.Empty(eval.Evaluate([ruleA, ruleB], new Dictionary<InstrumentId, Quote> { [ruleA.InstrumentId] = MakeQuote(94m, 0m, t0) }, t0));
+
+        // Disable Rule A while Rule B remains enabled
+        ruleA.IsEnabled = false;
+        eval.SyncRules([ruleA, ruleB]);
+
+        // Tick 2: price jumps to 106 -> ONLY Rule B triggers (Rule A is disabled & its old baseline 94 was cleared)
+        var t1 = t0.AddSeconds(10);
+        var fired1 = eval.Evaluate([ruleA, ruleB], new Dictionary<InstrumentId, Quote> { [ruleA.InstrumentId] = MakeQuote(106m, 2m, t1) }, t1);
+        var hitB = Assert.Single(fired1);
+        Assert.Equal("rule-b", hitB.RuleId);
+
+        // Re-enable Rule A and evaluate again at 106 -> MUST NOT falsely cross using stale baseline 94!
+        // Meanwhile Rule B stays armed-out (NeedsRearm = true) and in cooldown.
+        ruleA.IsEnabled = true;
+        eval.SyncRules([ruleA, ruleB]);
+        var t2 = t1.AddSeconds(10);
+        Assert.Empty(eval.Evaluate([ruleA, ruleB], new Dictionary<InstrumentId, Quote> { [ruleA.InstrumentId] = MakeQuote(106m, 2m, t2) }, t2));
+
+        // Price dips to 95 (re-arms Rule B) then rises to 107 within 5-min cooldown:
+        // Rule A (freshly baselined at 106, dipped to 95, now 107) triggers cleanly;
+        // Rule B (unchanged!) is STILL suppressed by its 5-min cooldown!
+        var t3 = t2.AddSeconds(10);
+        Assert.Empty(eval.Evaluate([ruleA, ruleB], new Dictionary<InstrumentId, Quote> { [ruleA.InstrumentId] = MakeQuote(95m, 0m, t3) }, t3));
+        var t4 = t3.AddSeconds(10);
+        var fired2 = eval.Evaluate([ruleA, ruleB], new Dictionary<InstrumentId, Quote> { [ruleA.InstrumentId] = MakeQuote(107m, 2.5m, t4) }, t4);
+        var hitA = Assert.Single(fired2);
+        Assert.Equal("rule-a", hitA.RuleId);
+
+        // Modifying threshold on Rule A clears its state so an immediate tick above the new threshold only sets baseline
+        ruleA.Threshold = 105m;
+        eval.SyncRules([ruleA, ruleB]);
+        var t5 = t4.AddSeconds(10);
+        Assert.Empty(eval.Evaluate([ruleA, ruleB], new Dictionary<InstrumentId, Quote> { [ruleA.InstrumentId] = MakeQuote(108m, 3m, t5) }, t5));
     }
 }

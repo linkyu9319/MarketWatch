@@ -182,9 +182,20 @@ public sealed class EastmoneyFundDataService : IFundDataService
 
         var depth = 0;
         var arrEnd = -1;
+        var inString = false;
         for (var i = arrStart; i < js.Length; i++)
         {
             var ch = js[i];
+            // Dividend descriptions can contain brackets, escaped quotes and backslashes.
+            if (inString && ch == '\\')
+            {
+                i++;
+                continue;
+            }
+            if (ch == '"')
+                inString = !inString;
+            if (inString)
+                continue;
             if (ch == '[') depth++;
             else if (ch == ']')
             {
@@ -421,7 +432,7 @@ public sealed class EastmoneyFundDataService : IFundDataService
                 var weight = ReadDecimal(item, "JZBL");
                 var newTexch = ReadString(item, "NEWTEXCH");
 
-                if (string.IsNullOrWhiteSpace(code) || weight is not > 0m)
+                if (string.IsNullOrWhiteSpace(code) || weight is not (> 0m and <= FundHolding.MaxWeightPercent))
                     continue;
 
                 try

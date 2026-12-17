@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows;
+using MarketWatch.App.Services;
 using MarketWatch.Core.Models;
 
 namespace MarketWatch.App.Views;
@@ -25,9 +26,10 @@ public partial class PriceAlertDialog : Window
 
     private void OnConfirm(object sender, RoutedEventArgs e)
     {
-        if (!decimal.TryParse(ThresholdBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold))
+        var metric = (AlertMetric)MetricBox.SelectedItem;
+        if (!SwingNumberParser.TryParseAlertThreshold(metric, ThresholdBox.Text, out var threshold))
         {
-            ErrorText.Text = "请输入有效的数字阈值。";
+            ErrorText.Text = SwingNumberParser.AlertThresholdError(metric);
             ErrorText.Visibility = Visibility.Visible;
             return;
         }
@@ -43,7 +45,7 @@ public partial class PriceAlertDialog : Window
             DisplayCode = _instrument.DisplayCode,
             TencentCodeHint = _instrument.TencentCodeHint,
             EastmoneySecIdHint = _instrument.EastmoneySecIdHint,
-            Metric = (AlertMetric)MetricBox.SelectedItem,
+            Metric = metric,
             Direction = (AlertDirection)DirectionBox.SelectedItem,
             Threshold = threshold,
             CooldownMinutes = Math.Clamp(cooldown, 1, 1440),

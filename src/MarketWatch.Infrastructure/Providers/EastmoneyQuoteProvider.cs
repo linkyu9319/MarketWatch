@@ -626,9 +626,30 @@ public sealed class EastmoneyQuoteProvider : IQuoteProvider
                     ? v : null;
 
                 var date = DateOnly.FromDateTime(dt);
-                tradingDate ??= date;
                 var ts = ChinaTimeHelper.CreateChinaDateTimeOffset(date, TimeOnly.FromDateTime(dt));
                 points.Add(new IntradayPoint(ts, price, avg, vol));
+            }
+        }
+
+        if (points.Count > 0)
+        {
+            var firstCstDate = ChinaTimeHelper.GetChinaDate(points[0].Timestamp);
+            var lastCstDate = ChinaTimeHelper.GetChinaDate(points[^1].Timestamp);
+            if (instrumentId.Market == Market.US)
+            {
+                tradingDate = DateOnly.FromDateTime(ChinaTimeHelper.ToUsEasternTime(points[^1].Timestamp).DateTime);
+            }
+            else if (firstCstDate == lastCstDate)
+            {
+                tradingDate = firstCstDate;
+            }
+            else
+            {
+                // Cross-day night+day session (e.g., 12-16 21:00 ~ 12-17 10:00):
+                // never treat the night-session start calendar date as the trading day.
+                tradingDate = lastCstDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday
+                    ? null
+                    : lastCstDate;
             }
         }
 

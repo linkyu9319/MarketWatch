@@ -152,6 +152,7 @@ public sealed partial class WatchlistItemViewModel : ObservableObject
         {
             MarketStatus.Trading => "交易中",
             MarketStatus.PreMarket => "盘前",
+            MarketStatus.SessionBreak => "盘间休息",
             MarketStatus.LunchBreak => "午休",
             MarketStatus.AfterHours => "盘后",
             MarketStatus.Closed => "已休市",

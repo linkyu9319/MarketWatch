@@ -26,7 +26,7 @@
         <TextBlock Text="冷却时间（分钟）" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
         <TextBox x:Name="CooldownBox" Style="{StaticResource ModernTextBoxStyle}" Text="10" Margin="0,0,0,14" />
 
-        <TextBlock x:Name="ErrorText" Foreground="{DynamicResource DangerBrush}" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed" />
+        <TextBlock x:Name="ErrorText" Foreground="{DynamicResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="取消" Click="OnCancel" Style="{StaticResource SubtleButtonStyle}" Padding="16,6" Margin="0,0,8,0" />

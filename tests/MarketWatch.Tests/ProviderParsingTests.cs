@@ -10,6 +10,33 @@ namespace MarketWatch.Tests;
 public sealed class ProviderParsingTests
 {
     [Fact]
+    public void Holdings_RejectsExcessWeightBeforeDeduplication()
+    {
+        const string json = """
+            {"Datas":{"fundStocks":[
+              {"GPDM":"600519","JZBL":"1000.01"},
+              {"GPDM":"600519","JZBL":"8.5"},
+              {"GPDM":"600000","JZBL":"1000"}
+            ]}}
+            """;
+        var (holdings, _, _) = EastmoneyFundDataService.ParseHoldingsWithMode(json);
+        Assert.Equal(new[] { 8.5m, 1000m }, holdings.Select(h => h.WeightPercent));
+    }
+
+    [Fact]
+    public void Pingzhong_EscapedStringsDoNotEndTheNavArray()
+    {
+        const string js = """
+            var Data_netWorthTrend = [
+              {"x":1767196800000,"y":1.1,"unitMoney":"分红 \" ] 0.1元\\"},
+              {"x":1767283200000,"y":1.2,"unitMoney":"[红利","extra":[1,2]}
+            ]; var next = [1,2];
+            """;
+        var points = EastmoneyFundDataService.ParsePingzhongNetWorthTrend(js);
+        Assert.Equal(new[] { 1.1m, 1.2m }, points.Select(p => p.Nav));
+    }
+
+    [Fact]
     public void TencentParser_ParsesRealCapturedHstechShUsPayloadsAccurately()
     {
         var raw =
@@ -786,6 +813,194 @@ public sealed class ProviderParsingTests
 
         var summerSat0515 = new DateTimeOffset(2026, 7, 18, 5, 15, 0, TimeSpan.FromHours(8));
         Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, summerSat0515, calendar));
+    }
+
+    [Fact]
+    public void FuturesMarketStatus_SplitsMorningSessionBreak_IneByProduct_CffexByType_AndIceBrentSchedule()
+    {
+        var calendar = new TradingCalendarService();
+        var shfeAu = new Instrument { Id = new(Market.Futures, AssetType.Futures, "AUM"), Name = "沪金主连", DisplayCode = "AUM", EastmoneySecIdHint = "113.aum" };
+        var sgeAu = new Instrument { Id = new(Market.Futures, AssetType.Spot, "AU9999"), Name = "黄金9999", DisplayCode = "AU9999", EastmoneySecIdHint = "118.AU9999" };
+        var ineSc = new Instrument { Id = new(Market.Futures, AssetType.Futures, "SCM"), Name = "原油主连", DisplayCode = "SCM", EastmoneySecIdHint = "142.scm" };
+        var ineBc = new Instrument { Id = new(Market.Futures, AssetType.Futures, "BC2701"), Name = "国际铜2701", DisplayCode = "BC2701", EastmoneySecIdHint = "142.bc2701" };
+        var ineLu = new Instrument { Id = new(Market.Futures, AssetType.Futures, "LU2701"), Name = "低硫燃料油2701", DisplayCode = "LU2701", EastmoneySecIdHint = "142.lu2701" };
+        var ineEc = new Instrument { Id = new(Market.Futures, AssetType.Futures, "EC2704"), Name = "集运欧线2704", DisplayCode = "EC2704", EastmoneySecIdHint = "142.ec2704" };
+        var cffexIf = new Instrument { Id = new(Market.Futures, AssetType.Futures, "IFM"), Name = "沪深主连", DisplayCode = "IFM", EastmoneySecIdHint = "220.IFM" };
+        var cffexT = new Instrument { Id = new(Market.Futures, AssetType.Futures, "TM"), Name = "十债主连", DisplayCode = "TM", EastmoneySecIdHint = "220.TM" };
+        var iceBrent = new Instrument { Id = new(Market.Futures, AssetType.Futures, "B00Y"), Name = "布伦特原油", DisplayCode = "B00Y", EastmoneySecIdHint = "112.B00Y" };
+        var comex = new Instrument { Id = new(Market.Futures, AssetType.Futures, "GC00Y"), Name = "COMEX黄金", DisplayCode = "GC00Y", EastmoneySecIdHint = "101.GC00Y" };
+
+        // 1. 2026-12-17 CST morning intermission 10:15-10:30 for SHFE/INE (SessionBreak), NOT for SGE/CFFEX
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, new DateTimeOffset(2026, 12, 17, 10, 14, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.SessionBreak, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, new DateTimeOffset(2026, 12, 17, 10, 15, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.SessionBreak, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, new DateTimeOffset(2026, 12, 17, 10, 20, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeAu, new DateTimeOffset(2026, 12, 17, 10, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.SessionBreak, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineBc, new DateTimeOffset(2026, 12, 17, 10, 20, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(sgeAu, new DateTimeOffset(2026, 12, 17, 10, 20, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(cffexIf, new DateTimeOffset(2026, 12, 17, 10, 20, 0, TimeSpan.FromHours(8)), calendar));
+
+        // CFFEX equity index closes at 15:00 while treasury futures trade until 15:15
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(cffexIf, new DateTimeOffset(2026, 12, 17, 15, 10, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(cffexT, new DateTimeOffset(2026, 12, 17, 15, 10, 0, TimeSpan.FromHours(8)), calendar));
+
+        // 2. INE split by product on 2026-12-16/17:
+        //    SC -> 02:30, BC -> 01:00, LU -> 23:00, EC -> daytime only
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineBc, new DateTimeOffset(2026, 12, 17, 0, 55, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineBc, new DateTimeOffset(2026, 12, 17, 1, 30, 0, TimeSpan.FromHours(8)), calendar));
+
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineLu, new DateTimeOffset(2026, 12, 16, 22, 55, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineLu, new DateTimeOffset(2026, 12, 16, 23, 5, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineLu, new DateTimeOffset(2026, 12, 17, 0, 30, 0, TimeSpan.FromHours(8)), calendar));
+
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineSc, new DateTimeOffset(2026, 12, 17, 2, 15, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineSc, new DateTimeOffset(2026, 12, 17, 2, 35, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineEc, new DateTimeOffset(2026, 12, 16, 21, 30, 0, TimeSpan.FromHours(8)), calendar));
+
+        // 3. ICE Brent Crude (112.B00Y) winter EST & summer EDT daily break (18:00-20:00 ET) vs CME (17:00-18:00 ET)
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 17, 6, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, new DateTimeOffset(2026, 12, 17, 6, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 17, 6, 55, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 17, 7, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(comex, new DateTimeOffset(2026, 12, 17, 7, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 17, 9, 5, 0, TimeSpan.FromHours(8)), calendar));
+
+        // Winter Friday close (18:00 EST == Sat 07:00 CST) vs Sunday open (18:00 EST == Mon 07:00 CST)
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 19, 6, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 19, 7, 5, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 14, 6, 55, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 12, 14, 7, 5, 0, TimeSpan.FromHours(8)), calendar));
+
+        // Summer EDT (18:00-20:00 EDT == 06:00-08:00 CST)
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 7, 16, 5, 55, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 7, 16, 6, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 7, 16, 8, 5, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(iceBrent, new DateTimeOffset(2026, 7, 18, 6, 5, 0, TimeSpan.FromHours(8)), calendar));
+
+        // 4. Pre-holiday eve night (2026-09-30 21:30 & post-midnight 2026-10-01 00:30): domestic INE/SHFE suspended
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineBc, new DateTimeOffset(2026, 9, 30, 21, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineBc, new DateTimeOffset(2026, 10, 1, 0, 30, 0, TimeSpan.FromHours(8)), calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(ineSc, new DateTimeOffset(2026, 10, 1, 1, 30, 0, TimeSpan.FromHours(8)), calendar));
+    }
+
+    [Fact]
+    public void EastmoneyParseIntradayPayload_CrossDayFutures_PreservesPointTimestampsAndComputesTradingDate()
+    {
+        const string crossDayShfeJson = """
+        {
+          "data": {
+            "preClose": 796.96,
+            "trends": [
+              "2026-12-16 21:00,792.50,792.50,792.50,792.50,0,0.00,792.500",
+              "2026-12-17 10:00,795.30,795.40,795.50,795.22,317,252129000.00,794.120"
+            ]
+          }
+        }
+        """;
+
+        var crossSeries = EastmoneyQuoteProvider.ParseIntradayPayload(DefaultPresets.ShfeGoldId, crossDayShfeJson);
+        Assert.True(crossSeries.IsSupported);
+        Assert.Equal(2, crossSeries.Points.Count);
+        Assert.Equal(new DateTimeOffset(2026, 12, 16, 21, 0, 0, TimeSpan.FromHours(8)), crossSeries.Points[0].Timestamp);
+        Assert.Equal(new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.FromHours(8)), crossSeries.Points[1].Timestamp);
+        // Must NOT blindly treat first night-session calendar date (2026-12-16) as TradingDate
+        Assert.Equal(new DateOnly(2026, 12, 17), crossSeries.TradingDate);
+
+        // Friday-night-only crossing into Saturday early morning: do not claim Friday or Saturday as TradingDate
+        const string friNightJson = """
+        {
+          "data": {
+            "preClose": 796.96,
+            "trends": [
+              "2026-12-11 21:00,792.50,792.50,792.50,792.50,0,0.00,792.500",
+              "2026-12-12 02:30,790.00,790.10,790.50,789.80,100,100000.00,791.000"
+            ]
+          }
+        }
+        """;
+        var friSeries = EastmoneyQuoteProvider.ParseIntradayPayload(DefaultPresets.ShfeGoldId, friNightJson);
+        Assert.Equal(new DateTimeOffset(2026, 12, 11, 21, 0, 0, TimeSpan.FromHours(8)), friSeries.Points[0].Timestamp);
+        Assert.Equal(new DateTimeOffset(2026, 12, 12, 2, 30, 0, TimeSpan.FromHours(8)), friSeries.Points[1].Timestamp);
+        Assert.Null(friSeries.TradingDate);
+
+        // Same-day CN session retains same-day TradingDate
+        const string sameDayCnJson = """
+        {
+          "data": {
+            "preClose": 3400.00,
+            "trends": [
+              "2026-12-17 09:30,3405.00,3405.00,3405.00,3405.00,10,1000.00,3405.00",
+              "2026-12-17 15:00,3420.00,3420.00,3420.00,3420.00,20,2000.00,3412.00"
+            ]
+          }
+        }
+        """;
+        var cnSeries = EastmoneyQuoteProvider.ParseIntradayPayload(DefaultPresets.ShCompositeId, sameDayCnJson);
+        Assert.Equal(new DateOnly(2026, 12, 17), cnSeries.TradingDate);
+    }
+
+    [Fact]
+    public void FuturesMarketStatus_ShfeOffsetPaperHasNightSession_AndCffexTreasuryContinuousContractsTradeUntil1515()
+    {
+        var calendar = new TradingCalendarService();
+        static Instrument MakeFut(string secId)
+        {
+            var code = secId[(secId.IndexOf('.') + 1)..].ToUpperInvariant();
+            return new Instrument
+            {
+                Id = new(Market.Futures, AssetType.Futures, code),
+                Name = code,
+                DisplayCode = code,
+                EastmoneySecIdHint = secId
+            };
+        }
+
+        // 1. SHFE Offset Printing Paper (OP) has 21:00-23:00 night session; Wire Rod (WR) stays daytime-only
+        var opMain = MakeFut("113.opm");
+        var opContract = MakeFut("113.op2701");
+        var wrMain = MakeFut("113.wrm");
+        var wrContract = MakeFut("113.wr2705");
+
+        var thu2130 = new DateTimeOffset(2026, 12, 17, 21, 30, 0, TimeSpan.FromHours(8));
+        var thu2305 = new DateTimeOffset(2026, 12, 17, 23, 5, 0, TimeSpan.FromHours(8));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(opMain, thu2130, calendar));
+        Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(opContract, thu2130, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(opMain, thu2305, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(wrMain, thu2130, calendar));
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(wrContract, thu2130, calendar));
+
+        // 2. CFFEX Treasury futures (main, quarterly continuous *S0/*S1, specific month) trade until 15:15
+        string[] treasurySecIds =
+        [
+            "220.TM", "220.TFM", "220.TSM", "220.TLM",
+            "220.TFS0", "220.TLS0", "220.TSS0", "220.TS0",
+            "220.T2703", "220.TF2703", "220.TS2703", "220.TL2703"
+        ];
+        var thu1455 = new DateTimeOffset(2026, 12, 17, 14, 55, 0, TimeSpan.FromHours(8));
+        var thu1510 = new DateTimeOffset(2026, 12, 17, 15, 10, 0, TimeSpan.FromHours(8));
+        var thu1516 = new DateTimeOffset(2026, 12, 17, 15, 16, 0, TimeSpan.FromHours(8));
+
+        foreach (var secId in treasurySecIds)
+        {
+            var inst = MakeFut(secId);
+            Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(inst, thu1510, calendar));
+            Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(inst, thu1516, calendar));
+            Assert.Equal(secId, inst.EastmoneySecIdHint); // Original quote request hint preserved untouched
+        }
+
+        // 3. CFFEX Equity index futures (main, quarterly continuous, specific month) close at 15:00
+        string[] indexSecIds =
+        [
+            "220.IFM", "220.IHM", "220.ICM", "220.IMM",
+            "220.IFS0", "220.IHS0", "220.ICS0", "220.IMS0",
+            "220.IF2612", "220.IM2612"
+        ];
+        foreach (var secId in indexSecIds)
+        {
+            var inst = MakeFut(secId);
+            Assert.Equal(MarketStatus.Trading, ChinaTimeHelper.ComputeInstrumentMarketStatus(inst, thu1455, calendar));
+            Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(inst, thu1510, calendar));
+            Assert.Equal(secId, inst.EastmoneySecIdHint);
+        }
     }
 
     private sealed class StubKlineProvider(string name, KlineSeries series) : IQuoteProvider

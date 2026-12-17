@@ -51,7 +51,8 @@ public sealed class JsonSettingsStore : ISettingsStore
                     throw new JsonException("Deserialized settings object was null.");
                 }
 
-                settings.Normalize();
+                settings.ValidateAndNormalize();
+                _ = settings.Clone();
                 return new SettingsLoadResult(settings, false, null, null);
             }
             catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException)
@@ -96,15 +97,25 @@ public sealed class JsonSettingsStore : ISettingsStore
     public async Task<AppSettings> ImportAsync(string sourcePath, CancellationToken cancellationToken = default)
     {
         var json = await File.ReadAllTextAsync(sourcePath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-        var imported = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions)
-            ?? throw new InvalidDataException("导入的配置文件内容为空或格式无效。");
-        imported.Normalize();
+        AppSettings imported;
+        try
+        {
+            imported = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions)
+                ?? throw new InvalidDataException("导入的配置文件内容为空或格式无效。");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"导入的配置文件 JSON 格式无效：{ex.Message}", ex);
+        }
+
+        imported.ValidateAndNormalize();
         if (!ReminderRuleValidator.ValidateRules(imported.ReminderRules, out var ruleError))
         {
             throw new InvalidDataException(ruleError ?? "导入的配置文件包含无效提醒时间。");
         }
-        await SaveAsync(imported, cancellationToken).ConfigureAwait(false);
-        return imported;
+
+        // Verify candidate is fully cloneable in memory before returning; caller persists atomically once ready.
+        return imported.Clone();
     }
 
     private static string BackupCorruptedFile(string path)

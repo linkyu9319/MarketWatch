@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using MarketWatch.Core.Models;
 using MarketWatch.Core.Services;
+using static MarketWatch.App.Services.SwingNumberParser;
 
 namespace MarketWatch.App.Views;
 
@@ -43,9 +44,9 @@ public partial class SwingConfigDialog : Window
             UseCurrentPriceBtn.IsEnabled = false;
         }
 
-        AnchorPriceBox.Text = instrument.AnchorPrice?.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
-        BuyThresholdBox.Text = instrument.BuyThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
-        SellThresholdBox.Text = instrument.SellThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        AnchorPriceBox.Text = FormatForEdit(instrument.AnchorPrice);
+        BuyThresholdBox.Text = FormatForEdit(instrument.BuyThresholdPercent);
+        SellThresholdBox.Text = FormatForEdit(instrument.SellThresholdPercent);
         LastAddDateBox.Text = instrument.LastAddPositionDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
 
         UpdatePreview();
@@ -95,11 +96,11 @@ public partial class SwingConfigDialog : Window
         CurrentPriceHintText.Text = hintParts.Count > 0 ? string.Join(" · ", hintParts) : "暂未获取到最新净值或估值";
         UseCurrentPriceBtn.IsEnabled = currentNav is > 0m;
 
-        AnchorPriceBox.Text = fund.AnchorNav?.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
-        LastConfirmedNavBox.Text = fund.LastConfirmedNav?.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
-        PositionFactorBox.Text = fund.PositionFactor.ToString("0.####", CultureInfo.InvariantCulture);
-        BuyThresholdBox.Text = fund.BuyThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
-        SellThresholdBox.Text = fund.SellThresholdPercent?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        AnchorPriceBox.Text = FormatForEdit(fund.AnchorNav);
+        LastConfirmedNavBox.Text = FormatForEdit(fund.LastConfirmedNav);
+        PositionFactorBox.Text = FormatForEdit(fund.PositionFactor);
+        BuyThresholdBox.Text = FormatForEdit(fund.BuyThresholdPercent);
+        SellThresholdBox.Text = FormatForEdit(fund.SellThresholdPercent);
         LastAddDateBox.Text = fund.LastAddPositionDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
 
         UpdatePreview();
@@ -114,14 +115,14 @@ public partial class SwingConfigDialog : Window
             var nav = _latestFundEstimate?.EffectiveNav ?? _activeFund?.LastConfirmedNav;
             if (nav is > 0m)
             {
-                AnchorPriceBox.Text = nav.Value.ToString("0.####", CultureInfo.InvariantCulture);
+                AnchorPriceBox.Text = FormatForEdit(nav.Value);
             }
             return;
         }
 
         if (_latestQuote?.HasPrice == true)
         {
-            AnchorPriceBox.Text = _latestQuote.LastPrice!.Value.ToString("0.####", CultureInfo.InvariantCulture);
+            AnchorPriceBox.Text = FormatForEdit(_latestQuote.LastPrice!.Value);
         }
     }
 
@@ -160,7 +161,8 @@ public partial class SwingConfigDialog : Window
             {
                 effectiveNav = navInput;
             }
-            else if (navInput is > 0m && _latestFundEstimate?.EstimatedChangePercent.HasValue == true)
+            else if (navInput.HasValue && FundSwingCalculator.IsValidPriceOrNav(navInput.Value) &&
+                     _latestFundEstimate?.EstimatedChangePercent.HasValue == true)
             {
                 effectiveNav = Math.Round(navInput.Value * (1m + _latestFundEstimate.EstimatedChangePercent.Value / 100m), 4, MidpointRounding.AwayFromZero);
             }
@@ -205,9 +207,10 @@ public partial class SwingConfigDialog : Window
     {
         ErrorText.Visibility = Visibility.Collapsed;
 
-        if (!TryParseOptionalDecimal(AnchorPriceBox.Text, out var anchor) || (anchor.HasValue && anchor.Value <= 0m))
+        if (!TryParseOptionalDecimal(AnchorPriceBox.Text, out var anchor) ||
+            (anchor.HasValue && !FundSwingCalculator.IsValidPriceOrNav(anchor.Value)))
         {
-            ShowError("基准点位/净值必须为大于 0 的数字（或留空）。");
+            ShowError($"基准点位/净值需在 {FundSwingCalculator.MinValidPriceOrNav} ~ {FundSwingCalculator.MaxValidPriceOrNav} 之间（不支持科学计数法），或留空。");
             return;
         }
 
@@ -215,9 +218,10 @@ public partial class SwingConfigDialog : Window
         decimal? positionFactor = null;
         if (_isActiveFundMode)
         {
-            if (!TryParseOptionalDecimal(LastConfirmedNavBox.Text, out confirmedNav) || (confirmedNav.HasValue && confirmedNav.Value <= 0m))
+            if (!TryParseOptionalDecimal(LastConfirmedNavBox.Text, out confirmedNav) ||
+                (confirmedNav.HasValue && !FundSwingCalculator.IsValidPriceOrNav(confirmedNav.Value)))
             {
-                ShowError("最新确认净值必须为大于 0 的数字（或留空）。");
+                ShowError($"最新确认净值需在 {FundSwingCalculator.MinValidPriceOrNav} ~ {FundSwingCalculator.MaxValidPriceOrNav} 之间（不支持科学计数法），或留空。");
                 return;
             }
             if (!TryParseOptionalDecimal(PositionFactorBox.Text, out positionFactor) || !positionFactor.HasValue || positionFactor.Value < 0.10m || positionFactor.Value > 1.50m)
@@ -227,14 +231,16 @@ public partial class SwingConfigDialog : Window
             }
         }
 
-        if (!TryParseOptionalDecimal(BuyThresholdBox.Text, out var buyTh))
+        if (!TryParseOptionalDecimal(BuyThresholdBox.Text, out var buyTh) ||
+            (buyTh.HasValue && !FundSwingCalculator.IsValidThresholdPercent(buyTh.Value)))
         {
-            ShowError("目标买入阈值格式不正确，例如输入 -3.5。");
+            ShowError("目标买入阈值格式不正确，需在 -1000 ~ 10000 之间，例如输入 -3.5。");
             return;
         }
-        if (!TryParseOptionalDecimal(SellThresholdBox.Text, out var sellTh))
+        if (!TryParseOptionalDecimal(SellThresholdBox.Text, out var sellTh) ||
+            (sellTh.HasValue && !FundSwingCalculator.IsValidThresholdPercent(sellTh.Value)))
         {
-            ShowError("目标卖出阈值格式不正确，例如输入 6.0。");
+            ShowError("目标卖出阈值格式不正确，需在 -1000 ~ 10000 之间，例如输入 6.0。");
             return;
         }
         if (buyTh.HasValue && sellTh.HasValue && buyTh.Value >= sellTh.Value)
@@ -244,7 +250,7 @@ public partial class SwingConfigDialog : Window
         }
         if (!TryParseOptionalDate(LastAddDateBox.Text, out var addDate))
         {
-            ShowError("最近加仓日期格式需为 yyyy-MM-dd（例如 2026-12-01），或留空。");
+            ShowError("最近加仓日期需为 1990-01-01 ~ 2100-12-31 内的 yyyy-MM-dd 格式（例如 2026-12-01），或留空。");
             return;
         }
 
@@ -275,25 +281,13 @@ public partial class SwingConfigDialog : Window
         ErrorText.Visibility = Visibility.Visible;
     }
 
-    private static bool TryParseOptionalDecimal(string? text, out decimal? value)
-    {
-        value = null;
-        if (string.IsNullOrWhiteSpace(text))
-            return true;
-        if (decimal.TryParse(text.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
-        {
-            value = parsed;
-            return true;
-        }
-        return false;
-    }
-
     private static bool TryParseOptionalDate(string? text, out DateOnly? value)
     {
         value = null;
         if (string.IsNullOrWhiteSpace(text))
             return true;
-        if (DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+        if (DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) &&
+            FundSwingCalculator.IsValidAddPositionDate(parsed))
         {
             value = parsed;
             return true;

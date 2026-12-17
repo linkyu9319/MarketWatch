@@ -68,16 +68,28 @@ public sealed class ReminderPresentationService
         {
             if (_activeWindows.TryGetValue(ev.TriggerKey, out var existing))
             {
+                if (existing.DataContext is ReminderPopupViewModel existingVm)
+                {
+                    MergeSwingClosingAlert(existingVm, ev.HitItems);
+                }
                 ScreenPlacementHelper.CenterAndPromoteTopmost(existing, flashTaskbar: true);
                 return;
             }
 
             var vm = new ReminderPopupViewModel(ev, _clock, _coordinator, _themeManager);
             var settings = _coordinator.Settings;
-            var label = ev.HitItems.Count > 0 ? $"尾盘触线({ev.HitItems.Count})" : "尾盘波段提醒";
-            ShowPopupWindow(ev.TriggerKey, vm, useOverlay: false, useSound: settings.EnableReminderSound, label);
+            ShowPopupWindow(ev.TriggerKey, vm, useOverlay: false, useSound: settings.EnableReminderSound, SwingBadge(vm));
         });
     }
+
+    internal void MergeSwingClosingAlert(ReminderPopupViewModel popup, IReadOnlyList<SwingClosingAlertItem> hits)
+    {
+        popup.MergeSwingClosingHits(hits);
+        AlertPresented?.Invoke(SwingBadge(popup));
+    }
+
+    private static string SwingBadge(ReminderPopupViewModel popup) =>
+        popup.SwingHitRows.Count > 0 ? $"尾盘触线({popup.SwingHitRows.Count})" : "尾盘波段提醒";
 
     public void BringActivePopupsToFront()
     {

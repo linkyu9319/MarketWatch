@@ -310,7 +310,7 @@ public partial class App : System.Windows.Application
         dlg.ShowDialog();
     }
 
-    private void OpenQuickPriceAlertDialog(Instrument instrument)
+    private async void OpenQuickPriceAlertDialog(Instrument instrument)
     {
         if (_services is null || _coordinator is null) return;
         var quote = _coordinator.GetLatestQuote(instrument.Id);
@@ -319,7 +319,15 @@ public partial class App : System.Windows.Application
         if (dlg.ShowDialog() == true && dlg.CreatedRule is not null)
         {
             var rule = dlg.CreatedRule;
-            _ = _coordinator.UpdateSettingsAsync(s => s.PriceAlerts.Add(rule));
+            try
+            {
+                await _coordinator.UpdateSettingsAsync(s => s.PriceAlerts.Add(rule));
+            }
+            catch (Exception ex)
+            {
+                _logger?.Error("PriceAlert", "Failed to save price alert", ex);
+                System.Windows.MessageBox.Show($"价格预警未保存：{ex.Message}", "保存失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
     }
 
@@ -368,21 +376,25 @@ public partial class App : System.Windows.Application
             _ = _coordinator.UpdateSettingsAsync(s =>
             {
                 var target = s.ActiveFunds.FirstOrDefault(f => f.Id == fund.Id);
-                if (target is not null)
+                if (target is not null && string.Equals(target.FundCode, fund.FundCode, StringComparison.OrdinalIgnoreCase))
                 {
                     target.AnchorNav = anchor;
                     target.BuyThresholdPercent = buyTh;
                     target.SellThresholdPercent = sellTh;
                     target.LastAddPositionDate = addDate;
-                    target.LastConfirmedNav = confirmedNav;
+                    // While the dialog was open the background sync may have corrected either value.
                     if (navChanged)
                     {
+                        target.LastConfirmedNav = confirmedNav;
                         target.LastConfirmedNavDate = null;
                         target.LastConfirmedChangePercent = null;
+                        target.LastNavUpdatedAt = null;
+                        target.NavUpdateSequence = FundSwingCalculator.NextNavUpdateSequence();
                     }
-                    if (posFactor is >= 0.10m and <= 1.50m)
+                    if (posFactor is >= 0.10m and <= 1.50m && posFactor != fund.PositionFactor)
                     {
                         target.PositionFactor = posFactor.Value;
+                        target.ProfileUpdateSequence = FundSwingCalculator.NextProfileUpdateSequence();
                     }
                 }
             });
@@ -444,10 +456,8 @@ public partial class App : System.Windows.Application
     {
         if (e.Mode == PowerModes.Resume)
         {
-            _logger?.Info("Power", "System resumed from sleep; triggering immediate scheduler check and quote refresh.");
-            _ = _coordinator?.TriggerImmediateSchedulerCheckAsync();
-            _ = _coordinator?.RefreshQuotesAsync(forceResetBackoff: true);
-            _ = _coordinator?.SyncActiveFundsOfficialNavAsync(force: false);
+            _logger?.Info("Power", "System resumed from sleep; triggering offline scheduler check, quote refresh, and post-refresh re-evaluation.");
+            _ = _coordinator?.HandleSystemResumeAsync(forceResetBackoff: true);
         }
     }
 

@@ -1,3 +1,5 @@
+using MarketWatch.Core.Services;
+
 namespace MarketWatch.Core.Models;
 
 public sealed class ReminderRule
@@ -37,6 +39,23 @@ public sealed class ReminderRule
 public sealed record ReminderTriggerRecord
 {
     public required string TriggerKey { get; init; }
+
+    // A single visible swing alert can acknowledge multiple independent targets.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? AdditionalTriggerKeys { get; init; }
+
+    public IEnumerable<ReminderTriggerRecord> ExpandForDeduplication()
+    {
+        yield return this;
+        if (AdditionalTriggerKeys is null)
+            yield break;
+        foreach (var key in AdditionalTriggerKeys)
+        {
+            if (!string.IsNullOrWhiteSpace(key))
+                yield return this with { TriggerKey = key, AdditionalTriggerKeys = null };
+        }
+    }
+
     public required string RuleId { get; init; }
     public required string RuleName { get; init; }
     public DateOnly BusinessDate { get; init; }
@@ -62,6 +81,13 @@ public sealed record ScheduledReminderEvent
 
 public sealed class PriceAlertRule
 {
+    public static bool IsValidThreshold(AlertMetric metric, decimal value) => metric switch
+    {
+        AlertMetric.Price => FundSwingCalculator.IsValidPriceOrNav(value),
+        AlertMetric.ChangePercent => FundSwingCalculator.IsValidThresholdPercent(value),
+        _ => false
+    };
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
     public InstrumentId InstrumentId { get; set; }
     public string InstrumentName { get; set; } = string.Empty;

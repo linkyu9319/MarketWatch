@@ -33,6 +33,7 @@ public sealed partial class ReminderPopupViewModel : ObservableObject
     public PriceAlertRecord? PriceAlert { get; }
     public SwingClosingAlertEvent? SwingEvent { get; }
 
+    private readonly HashSet<string> _displayedSwingTargets = new(StringComparer.Ordinal);
     public ObservableCollection<SwingHitDisplayRow> SwingHitRows { get; } = new();
 
     [ObservableProperty] private bool _isSwingAlertMode;
@@ -152,8 +153,18 @@ public sealed partial class ReminderPopupViewModel : ObservableObject
             ExtraNoticeText = $"日历提醒：{swingEvent.CalendarWarning}";
         }
 
-        foreach (var hit in swingEvent.HitItems)
+        MergeSwingClosingHits(swingEvent.HitItems);
+        UpdateLiveState();
+    }
+
+    public void MergeSwingClosingHits(IReadOnlyList<SwingClosingAlertItem> additionalHits)
+    {
+        foreach (var hit in additionalHits)
         {
+            // Manual funds can share the same display name and have no fund code.
+            if (!_displayedSwingTargets.Add(hit.TargetKey))
+                continue;
+
             var isBuy = hit.Signal == SwingSignalState.BuyZone;
             var cumStr = hit.CumulativePercent.HasValue
                 ? $"{(hit.CumulativePercent.Value > 0 ? "+" : "")}{hit.CumulativePercent.Value:0.00}%"
@@ -170,7 +181,7 @@ public sealed partial class ReminderPopupViewModel : ObservableObject
             SwingHitRows.Add(new SwingHitDisplayRow
             {
                 Name = hit.Name,
-                CodeOrTag = hit.CodeOrTag,
+                CodeOrTag = GetDisplayTag(hit),
                 SignalBadgeText = isBuy ? "买入线" : "卖出线",
                 IsBuySignal = isBuy,
                 PriceOrEstimateText = hit.PriceOrEstimateText,
@@ -181,7 +192,23 @@ public sealed partial class ReminderPopupViewModel : ObservableObject
             });
         }
 
-        UpdateLiveState();
+        Title = $"有 {SwingHitRows.Count} 项标的触及波段阈值";
+    }
+
+    private string GetDisplayTag(SwingClosingAlertItem hit)
+    {
+        if (!hit.IsActiveFund)
+            return hit.CodeOrTag;
+
+        // A holding code helps identify same-name manual portfolios without exposing internal row IDs.
+        var funds = _coordinator.Settings.ActiveFunds;
+        var fund = funds.FirstOrDefault(f => $"FUND:{f.Id}" == hit.TargetKey);
+        if (fund is null || !string.IsNullOrWhiteSpace(fund.FundCode) ||
+            !funds.Any(f => f.Id != fund.Id && f.IsEnabled && f.Name == fund.Name && string.IsNullOrWhiteSpace(f.FundCode)))
+            return hit.CodeOrTag;
+
+        var code = fund.Holdings.FirstOrDefault()?.Code;
+        return string.IsNullOrWhiteSpace(code) ? hit.CodeOrTag : $"{hit.CodeOrTag} · {code}";
     }
 
     public void UpdateLiveState()

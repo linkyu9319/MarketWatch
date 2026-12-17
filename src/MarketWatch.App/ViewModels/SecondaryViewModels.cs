@@ -171,10 +171,11 @@ public sealed partial class MiniWindowViewModel : ObservableObject
             HasCompactItems = CompactItems.Count > 0;
 
             ActiveFundItems.Clear();
+            var utcNow = _clock.UtcNow;
             foreach (var fund in settings.ActiveFunds.Where(f => f.IsEnabled && f.ShowInMiniWindow))
             {
                 var fvm = new ActiveFundEstimateViewModel(fund.Clone(), _themeManager);
-                fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fund, latest, today));
+                fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fund, latest, today, utcNow, _coordinator.TradingCalendar));
                 ActiveFundItems.Add(fvm);
             }
             HasActiveFunds = ActiveFundItems.Count > 0;
@@ -196,9 +197,10 @@ public sealed partial class MiniWindowViewModel : ObservableObject
             if (ActiveFundItems.Count > 0)
             {
                 var allLatest = _coordinator.GetAllLatestQuotes();
+                var utcNow = _clock.UtcNow;
                 foreach (var fvm in ActiveFundItems)
                 {
-                    fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fvm.Config, allLatest, today));
+                    fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fvm.Config, allLatest, today, utcNow, _coordinator.TradingCalendar));
                 }
             }
         });

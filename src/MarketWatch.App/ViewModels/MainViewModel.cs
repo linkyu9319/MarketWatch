@@ -153,10 +153,11 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             ActiveFundItems.Clear();
+            var utcNow = _clock.UtcNow;
             foreach (var fund in settings.ActiveFunds.Where(f => f.IsEnabled))
             {
                 var fvm = new ActiveFundEstimateViewModel(fund.Clone(), _themeManager, HandleActiveFundMiniToggled);
-                fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fund, existingQuotes, today));
+                fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fund, existingQuotes, today, utcNow, _coordinator.TradingCalendar));
                 ActiveFundItems.Add(fvm);
             }
             HasActiveFunds = ActiveFundItems.Count > 0;
@@ -321,9 +322,10 @@ public sealed partial class MainViewModel : ObservableObject
             if (ActiveFundItems.Count > 0)
             {
                 var allLatest = _coordinator.GetAllLatestQuotes();
+                var utcNow = _clock.UtcNow;
                 foreach (var fvm in ActiveFundItems)
                 {
-                    fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fvm.Config, allLatest, today));
+                    fvm.ApplyEstimate(FundSwingCalculator.CalculateActiveFundEstimate(fvm.Config, allLatest, today, utcNow, _coordinator.TradingCalendar));
                 }
             }
 
@@ -651,11 +653,19 @@ public sealed partial class MainViewModel : ObservableObject
         FundActionStatusText = $"正在同步「{fund.Name} ({fund.Config.FundCode})」官方前10重仓与最新净值...";
         try
         {
-            var profile = await _coordinator.SyncActiveFundFullAsync(fund.FundId);
-            var navPart = profile.LatestNav.HasValue
-                ? $"，官方净值 {profile.LatestNav.Value:0.0000}" + (profile.LatestNavDate.HasValue ? $" ({profile.LatestNavDate.Value:MM-dd})" : "")
+            await _coordinator.SyncActiveFundFullAsync(fund.FundId);
+            // An older response can be discarded or only partially applied. Report the committed values.
+            var saved = _coordinator.Settings.ActiveFunds.FirstOrDefault(f =>
+                f.Id == fund.FundId && string.Equals(f.FundCode, fund.Config.FundCode, StringComparison.OrdinalIgnoreCase));
+            if (saved is null)
+            {
+                FundActionStatusText = "基金已删除或变更，已忽略本次同步。";
+                return;
+            }
+            var navPart = saved.LastConfirmedNav.HasValue
+                ? $"，确认净值 {saved.LastConfirmedNav.Value:0.0000}" + (saved.LastConfirmedNavDate.HasValue ? $" ({saved.LastConfirmedNavDate.Value:MM-dd})" : "")
                 : "";
-            FundActionStatusText = $"同步完成：{profile.Name} 前{profile.TopHoldings.Count}重仓（{profile.HoldingsReportDate ?? "最新季报"}）{navPart}。";
+            FundActionStatusText = $"同步完成：{saved.Name} 前{saved.Holdings.Count}重仓（{saved.HoldingsReportDate ?? "最新季报"}）{navPart}。";
         }
         catch (Exception ex)
         {

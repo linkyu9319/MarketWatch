@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using MarketWatch.Core.Interfaces;
 using MarketWatch.Core.Models;
 using MarketWatch.Core.Services;
@@ -26,6 +27,8 @@ public sealed class AppStateCoordinator : IDisposable
     private readonly PriceAlertEvaluator _priceAlertEvaluator;
 
     private readonly ConcurrentDictionary<InstrumentId, Quote> _latestQuotes = new();
+    private readonly ConcurrentDictionary<InstrumentId, long> _latestQuoteResumeGenerations = new();
+    private long _resumeGeneration;
     private readonly ConcurrentDictionary<string, (DateTimeOffset FetchedUtc, IReadOnlyList<FundNavHistoryPoint> Points)> _fundNavHistoryCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly SemaphoreSlim _schedulerGate = new(1, 1);
@@ -40,8 +43,9 @@ public sealed class AppStateCoordinator : IDisposable
 
     private AppSettings _settings = DefaultPresets.CreateDefaultSettings();
     private CancellationTokenSource? _loopCts;
-    private DateTimeOffset _nextQuotePollUtc = DateTimeOffset.MinValue;
-    private DateTimeOffset _nextAutoFundNavSyncUtc = DateTimeOffset.MinValue;
+    // UTC ticks support atomic cross-thread scheduling. Zero makes the next poll immediately due.
+    private long _nextQuotePollUtcTicks;
+    private long _nextAutoFundNavSyncUtcTicks;
     private DateOnly? _lastDaytimeFundNavSyncDate;
     private bool _started;
 
@@ -50,6 +54,9 @@ public sealed class AppStateCoordinator : IDisposable
         get { lock (_settingsLock) return _settings; }
     }
 
+    public ITradingCalendar TradingCalendar => _calendar;
+    internal bool IsQuotePollDue => _clock.UtcNow.UtcTicks >= Interlocked.Read(ref _nextQuotePollUtcTicks);
+    internal bool IsAutoFundNavSyncDue => _clock.UtcNow.UtcTicks >= Interlocked.Read(ref _nextAutoFundNavSyncUtcTicks);
     public SettingsLoadResult? InitialLoadResult { get; private set; }
     public string ActiveSourceSummary { get; private set; } = "初始化中...";
     public string? ConnectionWarning { get; private set; }
@@ -90,18 +97,52 @@ public sealed class AppStateCoordinator : IDisposable
 
     private void OnSessionUnlocked()
     {
-        _ = Task.Run(async () =>
-        {
-            await TriggerImmediateSchedulerCheckAsync().ConfigureAwait(false);
-            await RefreshQuotesAsync(forceResetBackoff: false).ConfigureAwait(false);
-            await SyncActiveFundsOfficialNavAsync(force: false).ConfigureAwait(false);
-        });
+        _ = Task.Run(() => HandleSystemResumeAsync(forceResetBackoff: false));
+    }
+
+    /// <summary>
+    /// Handles workstation unlock or OS sleep resume:
+    /// 1) Advances the monotonic resume generation so pre-resume cached quotes and pre-resume in-flight requests
+    ///    cannot consume quote-dependent swing closing alerts before fresh post-resume quotes arrive.
+    /// 2) Immediately evaluates offline scheduled reminders (and already-confirmed today official NAV alerts).
+    /// 3) Waits for any in-flight pre-resume quote fetch and runs a fresh post-resume quote refresh.
+    /// 4) Re-evaluates scheduler/swing closing alerts against freshly arrived post-resume quotes.
+    /// 5) Triggers official fund NAV sync if due.
+    /// </summary>
+    public async Task HandleSystemResumeAsync(bool forceResetBackoff = true, CancellationToken cancellationToken = default)
+    {
+        InvalidatePreResumeQuotes();
+        await TriggerImmediateSchedulerCheckAsync(cancellationToken).ConfigureAwait(false);
+        await RefreshQuotesAsync(forceResetBackoff: forceResetBackoff, cancellationToken: cancellationToken, waitForInFlight: true).ConfigureAwait(false);
+        await TriggerImmediateSchedulerCheckAsync(cancellationToken).ConfigureAwait(false);
+        await SyncActiveFundsOfficialNavAsync(force: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void InvalidatePreResumeQuotes()
+    {
+        // Serialize the generation change with price evaluation so a stale response cannot consume a crossing.
+        lock (_settingsLock)
+            Interlocked.Increment(ref _resumeGeneration);
+        Interlocked.Exchange(ref _nextQuotePollUtcTicks, 0);
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         var loadResult = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         InitialLoadResult = loadResult;
+
+        // Quarantine impossible dates before the clock can catch up and make them look confirmed.
+        if (DiscardFutureNavs(loadResult.Settings))
+        {
+            try
+            {
+                await _settingsStore.SaveAsync(loadResult.Settings, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.Warn("FundSync", $"Future NAVs ignored in memory, cleanup could not be saved: {ex.Message}");
+            }
+        }
 
         var effectiveAutoStart = _autoStartService.EnsureSyncedWithCurrentExecutable(loadResult.Settings.AutoStartEnabled);
 
@@ -150,6 +191,7 @@ public sealed class AppStateCoordinator : IDisposable
         // Evaluate immediately on startup (handles restart/catch-up/post-cutoff misses)
         await EvaluateSchedulerSafeAsync(ct).ConfigureAwait(false);
 
+        var lastTickUtc = _clock.UtcNow;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         while (!ct.IsCancellationRequested)
         {
@@ -158,7 +200,15 @@ public sealed class AppStateCoordinator : IDisposable
                 if (!await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                     break;
 
-                ClockTicked?.Invoke(_clock.UtcNow);
+                var nowUtc = _clock.UtcNow;
+                if (nowUtc - lastTickUtc > TimeSpan.FromSeconds(15))
+                {
+                    // Detect OS sleep/hibernate wakeup even if the timer ticks slightly before PowerModes.Resume fires
+                    InvalidatePreResumeQuotes();
+                }
+                lastTickUtc = nowUtc;
+
+                ClockTicked?.Invoke(nowUtc);
                 await EvaluateSchedulerSafeAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -222,6 +272,20 @@ public sealed class AppStateCoordinator : IDisposable
         }
     }
 
+    private Dictionary<InstrumentId, Quote> GetClosingQuoteSnapshot()
+    {
+        var currentGeneration = Volatile.Read(ref _resumeGeneration);
+        var eligible = new Dictionary<InstrumentId, Quote>();
+        // Refresh publishes the quote before its generation. Read the generation first to avoid pairing
+        // a cached pre-resume quote with the generation of its replacement.
+        foreach (var (id, generation) in _latestQuoteResumeGenerations)
+        {
+            if (generation == currentGeneration && _latestQuotes.TryGetValue(id, out var quote))
+                eligible[id] = quote;
+        }
+        return eligible;
+    }
+
     private async Task EvaluateSwingClosingReminderLockedAsync(CancellationToken ct)
     {
         if (_sessionState.IsSessionLocked)
@@ -249,18 +313,40 @@ public sealed class AppStateCoordinator : IDisposable
         if (!calEval.IsTradingDay)
             return;
 
-        var triggerKey = $"SWING_CLOSE|{today:yyyy-MM-dd}|{triggerTime:HH:mm}";
-        if (_scheduler.HasProcessedKey(triggerKey))
+        var coarseTriggerKey = $"SWING_CLOSE|{today:yyyy-MM-dd}|{triggerTime:HH:mm}";
+        if (_scheduler.HasProcessedKey(coarseTriggerKey))
             return;
 
-        var hits = FundSwingCalculator.EvaluateSwingClosingHits(snapshot, _latestQuotes, today);
-        if (hits.Count == 0)
+        var (allHits, hasPendingTargets) = FundSwingCalculator.EvaluateSwingClosingBatch(
+            snapshot, GetClosingQuoteSnapshot(), today, utcNow, _calendar);
+        if (allHits.Count == 0)
             return;
 
-        if (!_scheduler.TryMarkKeyProcessed(triggerKey))
+        var newHits = new List<SwingClosingAlertItem>();
+        var targetKeysToPersist = new List<string>();
+        foreach (var hit in allHits)
+        {
+            var targetDedupKey = $"{coarseTriggerKey}|{hit.TargetKey}";
+            if (_scheduler.HasProcessedKey(targetDedupKey))
+                continue;
+            if (_scheduler.TryMarkKeyProcessed(targetDedupKey))
+            {
+                newHits.Add(hit);
+                targetKeysToPersist.Add(targetDedupKey);
+            }
+        }
+
+        if (newHits.Count == 0)
             return;
 
-        var hitSummary = string.Join("；", hits.Select(h =>
+        // Only mark the shared coarse day key once every configured swing target has fresh post-resume data,
+        // so an offline official-NAV hit on resume never blocks watchlist/holding targets arriving after quote refresh.
+        if (!hasPendingTargets && _scheduler.TryMarkKeyProcessed(coarseTriggerKey))
+        {
+            targetKeysToPersist.Add(coarseTriggerKey);
+        }
+
+        var hitSummary = string.Join("；", newHits.Select(h =>
         {
             var tag = h.Signal == SwingSignalState.BuyZone ? "买入" : "卖出";
             var pct = h.CumulativePercent.HasValue ? $"{(h.CumulativePercent.Value > 0 ? "+" : "")}{h.CumulativePercent.Value:0.00}%" : "--";
@@ -270,11 +356,13 @@ public sealed class AppStateCoordinator : IDisposable
             return $"{h.Name}[{tag} {pct}]{feeNote}";
         }));
 
+        // Store every acknowledged key in one visible record for restart fallback when trigger-state.json is locked.
         var rec = new ReminderTriggerRecord
         {
-            TriggerKey = triggerKey,
+            TriggerKey = targetKeysToPersist[0],
+            AdditionalTriggerKeys = targetKeysToPersist.Count > 1 ? targetKeysToPersist.Skip(1).ToArray() : null,
             RuleId = "swing-closing",
-            RuleName = $"尾盘波段触线提醒（{hits.Count}项）",
+            RuleName = $"尾盘波段触线提醒（{newHits.Count}项）",
             BusinessDate = today,
             ScheduledTime = triggerTime,
             TriggeredAt = chinaNow,
@@ -282,8 +370,9 @@ public sealed class AppStateCoordinator : IDisposable
             Note = hitSummary
         };
 
-        _pendingDedupRecords.Add(rec);
+        _pendingDedupRecords.AddRange(rec.ExpandForDeduplication());
         await TryPersistDedupRecordsAsync(ct, force: true).ConfigureAwait(false);
+
         try
         {
             await _historyStore.AppendReminderRecordAsync(rec, ct).ConfigureAwait(false);
@@ -299,13 +388,13 @@ public sealed class AppStateCoordinator : IDisposable
             : null;
 
         var swingEvt = new SwingClosingAlertEvent(
-            triggerKey,
+            coarseTriggerKey,
             today,
             triggerTime,
             cutoffTime,
             IsTest: false,
             IsAfterCutoff: false,
-            hits,
+            newHits,
             calendarWarning);
 
         _logger.Info("Scheduler", $"Triggering {triggerTime:HH:mm} swing closing alert: {hitSummary}");
@@ -324,7 +413,7 @@ public sealed class AppStateCoordinator : IDisposable
                 if (!await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                     break;
 
-                if (_clock.UtcNow >= _nextQuotePollUtc)
+                if (IsQuotePollDue)
                 {
                     await RefreshQuotesAsync(forceResetBackoff: false, ct).ConfigureAwait(false);
                 }
@@ -340,11 +429,18 @@ public sealed class AppStateCoordinator : IDisposable
         }
     }
 
-    public async Task RefreshQuotesAsync(bool forceResetBackoff = false, CancellationToken cancellationToken = default)
+    public async Task RefreshQuotesAsync(
+        bool forceResetBackoff = false,
+        CancellationToken cancellationToken = default,
+        bool waitForInFlight = false)
     {
-        if (!await _refreshGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        if (waitForInFlight)
         {
-            // Non-overlapping protection: skip if a refresh is already running
+            await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (!await _refreshGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        {
+            // Non-overlapping protection: skip routine poll if a refresh is already running
             return;
         }
 
@@ -357,23 +453,30 @@ public sealed class AppStateCoordinator : IDisposable
                 agg.ResetBackoff();
             }
 
+            var requestResumeGen = Volatile.Read(ref _resumeGeneration);
+
             List<Instrument> fetchList;
-            List<PriceAlertRule> alertRulesSnapshot;
             int intervalSec;
             lock (_settingsLock)
             {
                 fetchList = BuildRequiredInstrumentsLocked();
-                alertRulesSnapshot = _settings.PriceAlerts.Select(a => a.Clone()).ToList();
                 intervalSec = _settings.RefreshIntervalSeconds;
             }
 
-            _nextQuotePollUtc = _clock.UtcNow.AddSeconds(Math.Clamp(intervalSec, 5, 60));
+            Interlocked.Exchange(ref _nextQuotePollUtcTicks, _clock.UtcNow.AddSeconds(Math.Clamp(intervalSec, 5, 60)).UtcTicks);
 
             var response = await _aggregator.GetQuotesAsync(fetchList, cancellationToken).ConfigureAwait(false);
+
+            if (requestResumeGen != Volatile.Read(ref _resumeGeneration))
+            {
+                Interlocked.Exchange(ref _nextQuotePollUtcTicks, 0);
+                return;
+            }
 
             foreach (var (id, quote) in response.Quotes)
             {
                 _latestQuotes[id] = quote;
+                _latestQuoteResumeGenerations[id] = requestResumeGen;
             }
 
             ActiveSourceSummary = response.ActiveSourceSummary;
@@ -382,10 +485,21 @@ public sealed class AppStateCoordinator : IDisposable
 
             QuotesUpdated?.Invoke(response);
 
-            // Evaluate P1 price / change% alerts against freshly arrived quotes
-            var firedAlerts = _priceAlertEvaluator.Evaluate(alertRulesSnapshot, response.Quotes, _clock.UtcNow);
+            // Evaluate price / change% alerts against the LATEST saved rules (never stale pre-request rules)
+            IReadOnlyList<PriceAlertRecord> firedAlerts;
+            lock (_settingsLock)
+            {
+                if (requestResumeGen != _resumeGeneration)
+                    return;
+                firedAlerts = _priceAlertEvaluator.Evaluate(_settings.PriceAlerts, response.Quotes, _clock.UtcNow);
+            }
+
+            var emittedAnyAlert = false;
             foreach (var alert in firedAlerts)
             {
+                if (!IsPriceAlertStillActiveLocked(alert))
+                    continue;
+
                 _logger.Info("PriceAlert", $"Triggered price alert for {alert.InstrumentName}: {alert.Metric} {alert.Direction} {alert.Threshold} (actual={alert.ActualValue})");
                 try
                 {
@@ -396,9 +510,10 @@ public sealed class AppStateCoordinator : IDisposable
                     _logger.Warn("History", $"Failed persisting price alert record: {ex.Message}");
                 }
                 PriceAlertTriggered?.Invoke(alert);
+                emittedAnyAlert = true;
             }
 
-            if (firedAlerts.Count > 0)
+            if (emittedAnyAlert)
             {
                 HistoryUpdated?.Invoke();
             }
@@ -462,9 +577,10 @@ public sealed class AppStateCoordinator : IDisposable
             funds = _settings.ActiveFunds.Where(f => f.IsEnabled).Select(f => f.Clone()).ToList();
         }
 
-        var today = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
+        var utcNow = _clock.UtcNow;
+        var today = ChinaTimeHelper.GetChinaDate(utcNow);
         return funds
-            .Select(f => FundSwingCalculator.CalculateActiveFundEstimate(f, _latestQuotes, today))
+            .Select(f => FundSwingCalculator.CalculateActiveFundEstimate(f, _latestQuotes, today, utcNow, _calendar))
             .ToList();
     }
 
@@ -475,39 +591,45 @@ public sealed class AppStateCoordinator : IDisposable
         return _fundDataService.FetchFundProfileAsync(fundCode, cancellationToken);
     }
 
+    /// <summary>Refreshes the row selected at request time or imports a new code if it is still absent.</summary>
     public async Task<ActiveFundConfig> ImportActiveFundByCodeAsync(string fundCode, CancellationToken cancellationToken = default)
     {
-        var profile = await FetchFundProfileAsync(fundCode, cancellationToken).ConfigureAwait(false);
+        var requestedCode = fundCode.Trim();
+        string? originalId;
+        lock (_settingsLock)
+        {
+            originalId = _settings.ActiveFunds.FirstOrDefault(f =>
+                string.Equals(f.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase))?.Id;
+        }
+
+        var navRequestSeq = FundSwingCalculator.NextNavUpdateSequence();
+        var profileRequestSeq = FundSwingCalculator.NextProfileUpdateSequence();
+        var profile = await FetchFundProfileAsync(requestedCode, cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(profile.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("返回的基金代码与请求不一致，已忽略。");
         ActiveFundConfig? result = null;
         var nowUtc = _clock.UtcNow;
+        var today = ChinaTimeHelper.GetChinaDate(nowUtc);
 
         await UpdateSettingsAsync(s =>
         {
+            // Recheck identity inside the save gate. A deleted or replaced row must never become a new import.
             var existing = s.ActiveFunds.FirstOrDefault(f =>
-                string.Equals(f.FundCode.Trim(), profile.FundCode, StringComparison.OrdinalIgnoreCase));
+                string.Equals(f.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase));
+            if (existing?.Id != originalId)
+                throw new InvalidOperationException("等待期间基金已删除、替换或变更，已忽略本次导入。");
 
             if (existing is not null)
             {
-                existing.Name = profile.Name;
-                existing.FundCode = profile.FundCode;
-                if (profile.StockPositionRatio.HasValue)
-                    existing.PositionFactor = profile.StockPositionRatio.Value;
-                if (profile.LatestNav.HasValue)
-                    existing.LastConfirmedNav = profile.LatestNav.Value;
-                if (profile.LatestNavDate.HasValue)
-                    existing.LastConfirmedNavDate = profile.LatestNavDate.Value;
-                if (profile.LatestChangePercent.HasValue)
-                    existing.LastConfirmedChangePercent = profile.LatestChangePercent.Value;
-                existing.IsEtfFeeder = profile.IsEtfFeeder;
-                if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
-                    existing.HoldingsReportDate = profile.HoldingsReportDate;
-                existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
-                existing.LastSyncedAt = nowUtc;
+                ApplyFundProfile(existing, profile, nowUtc, today, navRequestSeq, profileRequestSeq);
                 existing.IsEnabled = true;
                 result = existing.Clone();
             }
             else
             {
+                var navAllowed = profile.LatestNav.HasValue &&
+                                 FundSwingCalculator.IsValidPriceOrNav(profile.LatestNav.Value) &&
+                                 (!profile.LatestNavDate.HasValue || profile.LatestNavDate.Value <= today);
                 var created = new ActiveFundConfig
                 {
                     Name = profile.Name,
@@ -515,12 +637,15 @@ public sealed class AppStateCoordinator : IDisposable
                     PositionFactor = profile.StockPositionRatio ?? FundSwingCalculator.DefaultPositionFactor,
                     IsEnabled = true,
                     ShowInMiniWindow = true,
-                    LastConfirmedNav = profile.LatestNav,
-                    LastConfirmedNavDate = profile.LatestNavDate,
-                    LastConfirmedChangePercent = profile.LatestChangePercent,
+                    LastConfirmedNav = navAllowed ? profile.LatestNav : null,
+                    LastConfirmedNavDate = navAllowed ? profile.LatestNavDate : null,
+                    LastConfirmedChangePercent = navAllowed ? profile.LatestChangePercent : null,
                     IsEtfFeeder = profile.IsEtfFeeder,
                     HoldingsReportDate = profile.HoldingsReportDate,
                     LastSyncedAt = nowUtc,
+                    LastNavUpdatedAt = navAllowed ? nowUtc : null,
+                    NavUpdateSequence = navAllowed ? navRequestSeq : 0,
+                    ProfileUpdateSequence = profileRequestSeq,
                     Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList()
                 };
                 s.ActiveFunds.Add(created);
@@ -530,6 +655,32 @@ public sealed class AppStateCoordinator : IDisposable
 
         _logger.Info("FundSync", $"Imported/updated active fund {profile.Name} ({profile.FundCode}): {profile.TopHoldings.Count} holdings, ratio={profile.StockPositionRatio?.ToString("0.####") ?? "default"}, nav={profile.LatestNav?.ToString("0.0000") ?? "--"} ({profile.LatestNavDate?.ToString("yyyy-MM-dd") ?? "--"}).");
         return result!;
+    }
+
+    private static void ApplyFundProfile(ActiveFundConfig existing, FundOfficialProfile profile,
+        DateTimeOffset nowUtc, DateOnly today, long navRequestSeq, long profileRequestSeq)
+    {
+        // NAV corrections and quarterly reports have independent timelines.
+        var navChanged = FundSwingCalculator.TryApplyOfficialNav(existing, profile.LatestNav,
+            profile.LatestNavDate, profile.LatestChangePercent, nowUtc, today, navRequestSeq);
+        var acceptProfile = FundSwingCalculator.IsNewerProfile(existing.HoldingsReportDate,
+            existing.ProfileUpdateSequence, profile.HoldingsReportDate, profileRequestSeq);
+        if (acceptProfile)
+        {
+            if (!string.IsNullOrWhiteSpace(profile.Name))
+                existing.Name = profile.Name;
+            existing.IsEtfFeeder = profile.IsEtfFeeder;
+            if (profile.StockPositionRatio.HasValue)
+                existing.PositionFactor = profile.StockPositionRatio.Value;
+            if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
+                existing.HoldingsReportDate = profile.HoldingsReportDate;
+            if (profile.TopHoldings.Count > 0)
+                existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
+            existing.ProfileUpdateSequence = profileRequestSeq;
+        }
+
+        if ((navChanged || acceptProfile) && (!existing.LastSyncedAt.HasValue || nowUtc > existing.LastSyncedAt.Value))
+            existing.LastSyncedAt = nowUtc;
     }
 
     public async Task<FundOfficialProfile> SyncActiveFundFullAsync(string fundId, CancellationToken cancellationToken = default)
@@ -546,8 +697,13 @@ public sealed class AppStateCoordinator : IDisposable
             throw new InvalidOperationException($"基金「{target.Name}」未配置 6 位数字基金代码，无法自动同步官方持仓与净值。");
 
         var requestedCode = target.FundCode.Trim();
+        var navRequestSeq = FundSwingCalculator.NextNavUpdateSequence();
+        var profileRequestSeq = FundSwingCalculator.NextProfileUpdateSequence();
         var profile = await FetchFundProfileAsync(requestedCode, cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(profile.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("返回的基金代码与请求不一致，已忽略。");
         var nowUtc = _clock.UtcNow;
+        var today = ChinaTimeHelper.GetChinaDate(nowUtc);
         var applied = false;
 
         await UpdateSettingsAsync(s =>
@@ -559,22 +715,7 @@ public sealed class AppStateCoordinator : IDisposable
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(profile.Name))
-                existing.Name = profile.Name;
-            if (profile.StockPositionRatio.HasValue)
-                existing.PositionFactor = profile.StockPositionRatio.Value;
-            if (profile.LatestNav.HasValue)
-                existing.LastConfirmedNav = profile.LatestNav.Value;
-            if (profile.LatestNavDate.HasValue)
-                existing.LastConfirmedNavDate = profile.LatestNavDate.Value;
-            if (profile.LatestChangePercent.HasValue)
-                existing.LastConfirmedChangePercent = profile.LatestChangePercent.Value;
-            existing.IsEtfFeeder = profile.IsEtfFeeder;
-            if (!string.IsNullOrWhiteSpace(profile.HoldingsReportDate))
-                existing.HoldingsReportDate = profile.HoldingsReportDate;
-            if (profile.TopHoldings.Count > 0)
-                existing.Holdings = profile.TopHoldings.Select(h => h.Clone()).ToList();
-            existing.LastSyncedAt = nowUtc;
+            ApplyFundProfile(existing, profile, nowUtc, today, navRequestSeq, profileRequestSeq);
             applied = true;
         }, triggerImmediateRefresh: true).ConfigureAwait(false);
 
@@ -618,19 +759,22 @@ public sealed class AppStateCoordinator : IDisposable
             if (!force && !ShouldAutoSyncFundNav(candidates, chinaNow, today))
                 return 0;
 
-            var fetched = new Dictionary<string, (string RequestedCode, FundOfficialNavInfo Info)>(StringComparer.Ordinal);
+            var fetched = new Dictionary<string, (string RequestedCode, FundOfficialNavInfo Info, long NavSeq, DateTimeOffset FetchedUtc)>(StringComparer.Ordinal);
             foreach (var fund in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     var requestedCode = fund.FundCode.Trim();
+                    // Allocate per-fund sequence BEFORE awaiting so a slow later fund never gives an earlier fund a falsely newer revision.
+                    var fundNavSeq = FundSwingCalculator.NextNavUpdateSequence();
                     var navInfo = await _fundDataService.FetchLatestOfficialNavAsync(requestedCode, cancellationToken).ConfigureAwait(false);
+                    var fundFetchedUtc = _clock.UtcNow;
                     if (navInfo is not null &&
                         navInfo.LatestNav is > 0m &&
                         string.Equals(navInfo.FundCode.Trim(), requestedCode, StringComparison.OrdinalIgnoreCase))
                     {
-                        fetched[fund.Id] = (requestedCode, navInfo);
+                        fetched[fund.Id] = (requestedCode, navInfo, fundNavSeq, fundFetchedUtc);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -643,7 +787,7 @@ public sealed class AppStateCoordinator : IDisposable
                 }
             }
 
-            _nextAutoFundNavSyncUtc = utcNow.AddMinutes(15);
+            Interlocked.Exchange(ref _nextAutoFundNavSyncUtcTicks, _clock.UtcNow.AddMinutes(15).UtcTicks);
             if (fetched.Count > 0 && chinaNow.Hour < 19)
             {
                 _lastDaytimeFundNavSyncDate = today;
@@ -653,34 +797,19 @@ public sealed class AppStateCoordinator : IDisposable
                 return 0;
 
             var updatedCount = 0;
-            var anyChanged = false;
-            lock (_settingsLock)
+            AppSettings? updatedSettings = null;
+            await _settingsSaveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                foreach (var existing in _settings.ActiveFunds)
+                AppSettings candidate;
+                lock (_settingsLock)
                 {
-                    if (!fetched.TryGetValue(existing.Id, out var entry))
-                        continue;
-                    if (!string.Equals(existing.FundCode.Trim(), entry.RequestedCode, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    var info = entry.Info;
-                    var navChanged = existing.LastConfirmedNav != info.LatestNav
-                                     || existing.LastConfirmedNavDate != info.LatestNavDate
-                                     || existing.LastConfirmedChangePercent != info.LatestChangePercent;
-                    if (navChanged)
-                    {
-                        anyChanged = true;
-                        break;
-                    }
+                    candidate = _settings.Clone();
                 }
-            }
 
-            if (!anyChanged)
-                return 0;
-
-            await UpdateSettingsAsync(s =>
-            {
-                foreach (var existing in s.ActiveFunds)
+                var commitToday = ChinaTimeHelper.GetChinaDate(_clock.UtcNow);
+                var observationAdvanced = false;
+                foreach (var existing in candidate.ActiveFunds)
                 {
                     if (!fetched.TryGetValue(existing.Id, out var entry))
                         continue;
@@ -688,23 +817,52 @@ public sealed class AppStateCoordinator : IDisposable
                         continue;
 
                     var info = entry.Info;
-                    var navChanged = existing.LastConfirmedNav != info.LatestNav
-                                     || existing.LastConfirmedNavDate != info.LatestNavDate
-                                     || existing.LastConfirmedChangePercent != info.LatestChangePercent;
-                    if (!navChanged)
+                    var previousSequence = existing.NavUpdateSequence;
+                    if (!FundSwingCalculator.TryApplyOfficialNav(
+                            existing,
+                            info.LatestNav,
+                            info.LatestNavDate,
+                            info.LatestChangePercent,
+                            entry.FetchedUtc,
+                            maxValidNavDate: commitToday,
+                            incomingSequence: entry.NavSeq))
+                    {
+                        observationAdvanced |= existing.NavUpdateSequence != previousSequence;
                         continue;
+                    }
 
-                    existing.LastConfirmedNav = info.LatestNav;
-                    if (info.LatestNavDate.HasValue)
-                        existing.LastConfirmedNavDate = info.LatestNavDate;
-                    existing.LastConfirmedChangePercent = info.LatestChangePercent;
-                    existing.LastSyncedAt = utcNow;
+                    if (!existing.LastSyncedAt.HasValue || entry.FetchedUtc > existing.LastSyncedAt.Value)
+                        existing.LastSyncedAt = entry.FetchedUtc;
                     updatedCount++;
                 }
-            }).ConfigureAwait(false);
 
-            if (updatedCount > 0)
+                if (updatedCount > 0)
+                {
+                    candidate.Normalize();
+                    EnrichRuleHints(candidate);
+                    await _settingsStore.SaveAsync(candidate, cancellationToken).ConfigureAwait(false);
+                    lock (_settingsLock)
+                    {
+                        _settings = candidate;
+                    }
+                    ApplySettingsSideEffects(candidate);
+                    updatedSettings = candidate;
+                }
+                else if (observationAdvanced)
+                {
+                    // Request order is process-local. Keep it without a disk write or a spurious UI refresh.
+                    lock (_settingsLock)
+                        _settings = candidate;
+                }
+            }
+            finally
             {
+                _settingsSaveGate.Release();
+            }
+
+            if (updatedSettings is not null)
+            {
+                SettingsUpdated?.Invoke(updatedSettings);
                 _logger.Info("FundSync", $"Updated official confirmed NAV for {updatedCount} active fund(s).");
             }
 
@@ -716,9 +874,28 @@ public sealed class AppStateCoordinator : IDisposable
         }
     }
 
+    private bool DiscardFutureNavs(AppSettings settings)
+    {
+        var today = GetTodayChinaDate();
+        var changed = false;
+        foreach (var fund in settings.ActiveFunds)
+        {
+            if (fund.LastConfirmedNavDate is not { } date || date <= today)
+                continue;
+
+            fund.LastConfirmedNav = null;
+            fund.LastConfirmedNavDate = null;
+            fund.LastConfirmedChangePercent = null;
+            fund.LastNavUpdatedAt = null;
+            fund.NavUpdateSequence = 0;
+            changed = true;
+        }
+        return changed;
+    }
+
     private bool ShouldAutoSyncFundNav(IReadOnlyList<ActiveFundConfig> candidates, DateTimeOffset chinaNow, DateOnly today)
     {
-        if (candidates.Any(f => !f.LastConfirmedNav.HasValue || !f.LastConfirmedNavDate.HasValue))
+        if (candidates.Any(f => !f.LastConfirmedNav.HasValue || !f.LastConfirmedNavDate.HasValue || f.LastConfirmedNavDate > today))
             return true;
 
         var calEval = _calendar.EvaluateFundTradingDay(today, Settings.DefaultCalendarMode);
@@ -762,7 +939,7 @@ public sealed class AppStateCoordinator : IDisposable
                 if (!await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                     break;
 
-                if (_clock.UtcNow >= _nextAutoFundNavSyncUtc)
+                if (IsAutoFundNavSyncDue)
                 {
                     await SyncActiveFundsOfficialNavAsync(force: false, ct).ConfigureAwait(false);
                 }
@@ -780,15 +957,19 @@ public sealed class AppStateCoordinator : IDisposable
 
     public SwingClosingAlertEvent CreateTestSwingClosingAlertEvent()
     {
-        var chinaNow = ChinaTimeHelper.ToChinaTime(_clock.UtcNow);
+        var utcNow = _clock.UtcNow;
+        var chinaNow = ChinaTimeHelper.ToChinaTime(utcNow);
         var today = DateOnly.FromDateTime(chinaNow.DateTime);
         var snapshot = Settings.Clone();
-        var hits = FundSwingCalculator.EvaluateSwingClosingHits(snapshot, _latestQuotes, today).ToList();
+        var quotes = GetClosingQuoteSnapshot();
+        var hits = FundSwingCalculator.EvaluateSwingClosingHits(snapshot, quotes, today, utcNow, _calendar).ToList();
 
         if (hits.Count == 0)
         {
             var sampleWatch = snapshot.Watchlist.FirstOrDefault() ?? DefaultPresets.CreateDefaultWatchlist()[0];
-            var q = GetLatestQuote(sampleWatch.Id);
+            var q = quotes.GetValueOrDefault(sampleWatch.Id);
+            if (q is not null && !FundSwingCalculator.IsQuoteFreshForSwingClosing(sampleWatch.Id, q, utcNow, today, _calendar))
+                q = null;
             var priceText = q?.HasPrice == true
                 ? (q.LastPrice!.Value < 10m ? q.LastPrice.Value.ToString("0.000") : q.LastPrice.Value.ToString("N2"))
                 : "3,600.00";
@@ -873,7 +1054,10 @@ public sealed class AppStateCoordinator : IDisposable
             // Snapshot provider hints onto existing rules BEFORE mutator potentially deletes items from Watchlist
             EnrichRuleHints(candidate);
             mutator(candidate);
+            // Reject invalid edits before normalization can discard them or the next startup rejects the file.
+            candidate.ValidateStructure();
             candidate.Normalize();
+            DiscardFutureNavs(candidate);
             EnrichRuleHints(candidate);
 
             await _settingsStore.SaveAsync(candidate).ConfigureAwait(false);
@@ -894,19 +1078,33 @@ public sealed class AppStateCoordinator : IDisposable
 
         if (triggerImmediateRefresh)
         {
-            _nextQuotePollUtc = DateTimeOffset.MinValue;
+            Interlocked.Exchange(ref _nextQuotePollUtcTicks, 0);
             _ = RefreshQuotesAsync(forceResetBackoff: false);
         }
     }
 
     public async Task ReplaceSettingsAsync(AppSettings imported)
     {
+        if (imported is null)
+            throw new InvalidDataException("导入的配置对象为空。");
+
+        // Validate structure before cloning so invalid null elements throw InvalidDataException without touching disk or live settings.
+        imported.ValidateStructure();
         var candidate = imported.Clone();
+        candidate.ValidateAndNormalize();
+        DiscardFutureNavs(candidate);
+        if (!ReminderRuleValidator.ValidateRules(candidate.ReminderRules, out var ruleError))
+        {
+            throw new InvalidDataException(ruleError ?? "导入的配置文件包含无效提醒时间。");
+        }
+        EnrichRuleHints(candidate);
+        candidate = candidate.Clone();
+
         await _settingsSaveGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            candidate.Normalize();
-            EnrichRuleHints(candidate);
+            // Preserve this machine's actual auto-start state so importing a config never silently enables/disables OS startup
+            candidate.AutoStartEnabled = _autoStartService.IsEnabled();
             await _settingsStore.SaveAsync(candidate).ConfigureAwait(false);
             lock (_settingsLock)
             {
@@ -919,7 +1117,7 @@ public sealed class AppStateCoordinator : IDisposable
             _settingsSaveGate.Release();
         }
         SettingsUpdated?.Invoke(candidate);
-        _nextQuotePollUtc = DateTimeOffset.MinValue;
+        Interlocked.Exchange(ref _nextQuotePollUtcTicks, 0);
         _ = RefreshQuotesAsync(forceResetBackoff: true);
     }
 
@@ -1028,10 +1226,11 @@ public sealed class AppStateCoordinator : IDisposable
         try
         {
             var history = await _historyStore.LoadAsync(ct).ConfigureAwait(false);
-            _scheduler.SeedFromHistory(history.ReminderRecords);
+            var records = history.ReminderRecords.SelectMany(r => r.ExpandForDeduplication()).ToList();
+            _scheduler.SeedFromHistory(records);
 
-            // Preserve legacy trigger keys even if the visible history is cleared later.
-            _pendingDedupRecords.AddRange(history.ReminderRecords
+            // Restore all keys from merged alerts, including after a later history clear.
+            _pendingDedupRecords.AddRange(records
                 .Where(r => !string.IsNullOrWhiteSpace(r.TriggerKey) && !dedupKeys.Contains(r.TriggerKey)));
             _legacyHistoryReadPending = false;
             return true;
@@ -1073,16 +1272,31 @@ public sealed class AppStateCoordinator : IDisposable
     {
         var imported = await _settingsStore.ImportAsync(sourcePath, ct).ConfigureAwait(false);
         await ReplaceSettingsAsync(imported).ConfigureAwait(false);
-        return imported;
+        return Settings;
     }
 
     public string SettingsFilePath => _settingsStore.SettingsFilePath;
     public CalendarCoverageInfo CalendarCoverage => _calendar.CoverageInfo;
 
+    private bool IsPriceAlertStillActiveLocked(PriceAlertRecord alert)
+    {
+        lock (_settingsLock)
+        {
+            return _settings.PriceAlerts.Any(r =>
+                r.IsEnabled &&
+                string.Equals(r.Id, alert.RuleId, StringComparison.Ordinal) &&
+                r.InstrumentId == alert.InstrumentId &&
+                r.Metric == alert.Metric &&
+                r.Direction == alert.Direction &&
+                r.Threshold == alert.Threshold);
+        }
+    }
+
     private void ApplySettingsSideEffects(AppSettings s)
     {
         _aggregator.PrimaryProviderName = s.PrimaryProvider;
         _calendar.UpdateCustomOverrides(s.CustomHolidayDates, s.CustomOpenDates);
+        _priceAlertEvaluator.SyncRules(s.PriceAlerts);
     }
 
     private void EnrichRuleHintsLocked() => EnrichRuleHints(_settings);
