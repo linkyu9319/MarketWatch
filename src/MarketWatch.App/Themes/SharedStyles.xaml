@@ -3,7 +3,8 @@
                     xmlns:conv="clr-namespace:MarketWatch.App.Converters">
 
     <FontFamily x:Key="PrimaryFont">Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI</FontFamily>
-    <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Segoe UI</FontFamily>
+    <!-- Use native C:\Windows\Fonts typefaces only; avoid Store-managed Cascadia Mono whose path can break when Windows Terminal auto-updates -->
+    <FontFamily x:Key="MonoFont">Consolas, Segoe UI</FontFamily>
 
     <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
     <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />

@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
     private AppStateCoordinator? _coordinator;
     private ReminderPresentationService? _reminderPresenter;
     private IAppLogger? _logger;
+    private readonly UiExceptionStormGuard _uiExceptionGuard = new();
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -482,8 +483,29 @@ public partial class App : System.Windows.Application
     {
         DispatcherUnhandledException += (_, args) =>
         {
-            _logger?.Error("UnhandledUI", "Unhandled UI exception", args.Exception);
-            args.Handled = true;
+            var disposition = _uiExceptionGuard.Record(args.Exception, DateTimeOffset.UtcNow, out var recentCount);
+            switch (disposition)
+            {
+                case UiExceptionDisposition.HandleAndLog:
+                    _logger?.Error("UnhandledUI", "Unhandled UI exception", args.Exception);
+                    args.Handled = true;
+                    break;
+
+                case UiExceptionDisposition.AbortProcessAsFatalStorm:
+                    _logger?.Error(
+                        "UnhandledUI",
+                        $"Repeated UI exception storm detected ({recentCount} failures within 5s); terminating instead of spinning in a render/layout loop.",
+                        args.Exception);
+                    try { _coordinator?.Dispose(); } catch { }
+                    try { _trayService?.Dispose(); } catch { }
+                    try { _singleInstance?.Dispose(); } catch { }
+                    args.Handled = false;
+                    break;
+
+                case UiExceptionDisposition.AlreadyAborting:
+                    args.Handled = false;
+                    break;
+            }
         };
 
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>

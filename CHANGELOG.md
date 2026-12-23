@@ -2,6 +2,15 @@
 
 本文件记录 **青菜盯盘（MarketWatch）** 各正式版本的变更说明，发版工作流会自动提取对应版本段落作为 GitHub Release 说明。
 
+## v1.4.3
+
+### 修复 Windows 字体后台更新导致的界面卡死与日志风暴
+- **改用系统原生常驻等宽字体**：`MonoFont` 移除随微软商店 Windows Terminal 后台升级可能被移动/删除旧路径的 `Cascadia Mono`，改为 Windows 系统目录 `C:\Windows\Fonts` 原生常驻的 `Consolas, Segoe UI`，彻底避免 DirectWrite 字体缓存路径失效触发 `FileNotFoundException`。
+- **新增 UI 未处理异常风暴熔断保护**：为 `DispatcherUnhandledException` 引入滑动窗口与 WPF 布局/渲染管线（`UpdateLayout` / `RenderMessageHandler` / `TextInterface`）熔断器；偶发单次 UI 异常仍安全兜底，连续高频布局渲染异常将记录致命摘要、清理托盘与单实例互斥锁后立即终止，避免界面假死与 100% CPU 死循环。
+- **日志器增加重复错误节流与目录总容量上限**：`RollingFileLogger` 新增 5 秒内相同 `WARN`/`ERROR` 折叠计数汇总（`LogThrottle`），以及日志目录最多 10 个文件 / 20 MB 总容量上限自动淘汰机制，杜绝异常情况下刷爆磁盘。
+
+**Full Changelog**: https://github.com/linkyu9319/MarketWatch/compare/v1.4.2...v1.4.3
+
 ## v1.4.2
 
 ### 行情时效校验、跨市场基金估值、并发同步一致性与配置防损坏加固
