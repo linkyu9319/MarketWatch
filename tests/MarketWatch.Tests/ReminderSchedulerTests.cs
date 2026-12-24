@@ -251,12 +251,97 @@ public sealed class ReminderSchedulerTests
         var weekendScheduler = new ReminderScheduler(weekendClock, calendar);
         Assert.Empty(weekendScheduler.EvaluateTick(rules).PopupsToShow);
 
-        // 2027-03-15 Monday (outside 2026 verified range) -> MUST fall back to weekday reminder with CalendarWarning
-        var futureClock = new FakeClock(Cst(2027, 3, 15, 14, 30, 5));
+        // 2028-03-15 Wednesday (outside 2026–2027 verified range) -> MUST fall back to weekday reminder with CalendarWarning
+        var futureClock = new FakeClock(Cst(2028, 3, 15, 14, 30, 5));
         var futureScheduler = new ReminderScheduler(futureClock, calendar);
         var futureTick = futureScheduler.EvaluateTick(rules);
         Assert.Single(futureTick.PopupsToShow);
         Assert.NotNull(futureTick.PopupsToShow[0].CalendarWarning);
+        Assert.Contains("超出内置 2026–2027 年", futureTick.PopupsToShow[0].CalendarWarning);
         Assert.Contains("回退至工作日", futureTick.PopupsToShow[0].CalendarWarning);
+    }
+
+    [Fact]
+    public void Official2027Calendar_CoversCnHkUsHolidaysEarlyClosesAndCrossYearNightSession()
+    {
+        var calendar = new TradingCalendarService();
+        Assert.Equal(new DateOnly(2026, 1, 1), calendar.CoverageInfo.VerifiedFrom);
+        Assert.Equal(new DateOnly(2027, 12, 31), calendar.CoverageInfo.VerifiedTo);
+
+        // 2027 CN official weekday statutory holidays (18 weekdays)
+        DateOnly[] cnHolidays2027 =
+        [
+            new(2027, 1, 1),
+            new(2027, 2, 5), new(2027, 2, 8), new(2027, 2, 9), new(2027, 2, 10), new(2027, 2, 11), new(2027, 2, 12),
+            new(2027, 4, 5),
+            new(2027, 5, 3), new(2027, 5, 4), new(2027, 5, 5),
+            new(2027, 6, 9),
+            new(2027, 9, 15),
+            new(2027, 10, 1), new(2027, 10, 4), new(2027, 10, 5), new(2027, 10, 6), new(2027, 10, 7)
+        ];
+        foreach (var d in cnHolidays2027)
+        {
+            Assert.True(d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday), $"{d} should be a weekday");
+            Assert.False(calendar.IsMarketTradingDay(Market.CN, d));
+            var eval = calendar.EvaluateFundTradingDay(d, RepeatMode.FundTradingDays);
+            Assert.False(eval.IsTradingDay);
+            Assert.Equal(CalendarCoverageStatus.Verified, eval.CoverageStatus);
+            Assert.Contains("2027 年内地交易所法定节假日休市", eval.Description);
+        }
+
+        // 2027 CN makeup weekends stay closed; reopening weekdays are open
+        DateOnly[] cnMakeupWeekends2027 = [new(2027, 1, 31), new(2027, 2, 14), new(2027, 5, 8), new(2027, 9, 26), new(2027, 10, 9)];
+        foreach (var d in cnMakeupWeekends2027)
+            Assert.False(calendar.IsMarketTradingDay(Market.CN, d));
+
+        DateOnly[] cnReopenDays2027 = [new(2027, 1, 4), new(2027, 2, 15), new(2027, 4, 6), new(2027, 5, 6), new(2027, 6, 10), new(2027, 9, 16), new(2027, 10, 8)];
+        foreach (var d in cnReopenDays2027)
+            Assert.True(calendar.IsMarketTradingDay(Market.CN, d));
+
+        // Cross-year China futures night session on 2026-12-31 evening MUST be suspended because 2027-01-01 is a verified CN holiday
+        var shfeGold = DefaultPresets.CreateFullCatalog().Single(i => i.Id == DefaultPresets.ShfeGoldId);
+        Assert.Equal(MarketStatus.Closed, ChinaTimeHelper.ComputeInstrumentMarketStatus(shfeGold, Cst(2026, 12, 31, 21, 30, 0), calendar));
+
+        // 2027 HKEX full-day holidays (13 weekdays) and half-days (3 weekdays)
+        DateOnly[] hkHolidays2027 =
+        [
+            new(2027, 1, 1), new(2027, 2, 8), new(2027, 2, 9), new(2027, 3, 26), new(2027, 3, 29),
+            new(2027, 4, 5), new(2027, 5, 13), new(2027, 6, 9), new(2027, 7, 1), new(2027, 9, 16),
+            new(2027, 10, 1), new(2027, 10, 8), new(2027, 12, 27)
+        ];
+        foreach (var d in hkHolidays2027)
+        {
+            Assert.True(d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday), $"{d} should be a weekday");
+            Assert.False(calendar.IsMarketTradingDay(Market.HK, d));
+        }
+
+        // HK holiday while CN is open (e.g. 2027-10-08 Chung Yeung Festival) warns prominently
+        var hkOnlyEval = calendar.EvaluateFundTradingDay(new DateOnly(2027, 10, 8), RepeatMode.FundTradingDays);
+        Assert.True(hkOnlyEval.IsTradingDay);
+        Assert.Contains("港股公众假期", hkOnlyEval.Description);
+
+        // 2027 HKEX half-days (12:10 CST)
+        foreach (var d in new DateOnly[] { new(2027, 2, 5), new(2027, 12, 24), new(2027, 12, 31) })
+        {
+            Assert.True(calendar.IsMarketTradingDay(Market.HK, d));
+            Assert.Equal(new TimeOnly(12, 10), calendar.GetEarlyCloseTime(Market.HK, d));
+        }
+
+        // 2027 NYSE / NASDAQ full-day closures (10 weekdays) + Black Friday early close (13:00 ET) + July 2 normal session
+        DateOnly[] usHolidays2027 =
+        [
+            new(2027, 1, 1), new(2027, 1, 18), new(2027, 2, 15), new(2027, 3, 26), new(2027, 5, 31),
+            new(2027, 6, 18), new(2027, 7, 5), new(2027, 9, 6), new(2027, 11, 25), new(2027, 12, 24)
+        ];
+        foreach (var d in usHolidays2027)
+        {
+            Assert.True(d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday), $"{d} should be a weekday");
+            Assert.False(calendar.IsMarketTradingDay(Market.US, d));
+        }
+
+        Assert.True(calendar.IsMarketTradingDay(Market.US, new DateOnly(2027, 7, 2)));
+        Assert.Null(calendar.GetEarlyCloseTime(Market.US, new DateOnly(2027, 7, 2)));
+        Assert.True(calendar.IsMarketTradingDay(Market.US, new DateOnly(2027, 11, 26)));
+        Assert.Equal(new TimeOnly(13, 0), calendar.GetEarlyCloseTime(Market.US, new DateOnly(2027, 11, 26)));
     }
 }
